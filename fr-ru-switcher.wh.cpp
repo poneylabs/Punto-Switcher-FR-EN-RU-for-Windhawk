@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.10
+// @version         0.1.11
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
@@ -38,7 +38,8 @@ Windows (FR или ENG), если он уже использовался. Одн
 В меню значка **Pause** приостанавливает исправление на 5, 10 или 15 минут.
 **Disable** выключает исправление до нажатия **Enable**. Во время паузы и
 отключения клавиши работают как обычно, а проверка обновлений доступна.
-У активного окна с поддерживаемой раскладкой значок показывает AZ или РУ.
+У активного окна с поддерживаемой раскладкой надпись AЯ на значке сменяется
+крупными буквами AZ или РУ.
 На паузе значок показывает символ паузы, а если хватает места — оставшиеся
 минуты. При наведении виден обратный отсчёт. При отключении значок красный.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
@@ -1923,35 +1924,53 @@ HICON LoadBaseSwitcherIcon(int size) {
 
 using BadgeGlyph = std::array<unsigned, 5>;
 
-void PaintTrayBadge(DWORD* pixels, int size, SwitcherState state, unsigned minutes, Layout layout) {
+void PaintLayoutIcon(DWORD* pixels, int size, Layout layout) {
+    // Two 6×9 letters with one column between them, drawn at native tray resolution.
+    constexpr unsigned a[] = {12, 30, 30, 51, 51, 63, 51, 51, 51};
+    constexpr unsigned z[] = {63, 63, 6, 12, 12, 24, 48, 63, 63};
+    constexpr unsigned er[] = {62, 51, 51, 51, 62, 48, 48, 48, 48};
+    constexpr unsigned u[] = {51, 51, 27, 30, 14, 6, 12, 56, 48};
+    const auto& first = layout == Layout::Azerty ? a : er;
+    const auto& second = layout == Layout::Azerty ? z : u;
+    const int width = size * 13 / 16;
+    const int height = size * 9 / 16;
+    const int left = (size - width) / 2;
+    const int top = (size - height) / 2;
+
+    // Keep the original icon's antialiased silhouette and fill it with blue.
+    for (int i = 0; i < size * size; ++i) {
+        const DWORD alpha = pixels[i] >> 24;
+        pixels[i] = (alpha << 24) | ((alpha * 8 / 255) << 16) |
+                    ((alpha * 120 / 255) << 8) | (alpha * 237 / 255);
+    }
+    for (int y = 0; y < height; ++y) {
+        const int row = y * 9 / height;
+        const unsigned glyphs = (first[row] << 7) | second[row];
+        for (int x = 0; x < width; ++x) {
+            if (glyphs & (1U << (12 - x * 13 / width))) {
+                DWORD& pixel = pixels[(top + y) * size + left + x];
+                pixel = (pixel >> 24) * 0x01010101;
+            }
+        }
+    }
+}
+
+void PaintPauseBadge(DWORD* pixels, int size, unsigned minutes) {
     constexpr BadgeGlyph digits[] = {
         {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7},
         {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 2, 2, 2},
         {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
     };
     constexpr BadgeGlyph pause{5, 5, 5, 5, 5};
-    constexpr BadgeGlyph a{2, 5, 7, 5, 5}, z{7, 1, 2, 4, 7};
-    constexpr BadgeGlyph er{6, 5, 6, 4, 4}, u{5, 5, 3, 1, 6};
     std::array<BadgeGlyph, 3> glyphs{};
     size_t count = 0;
-    if (state == SwitcherState::Paused) {
-        glyphs[count++] = pause;
-        minutes = std::min(minutes, 99U);
-        if (minutes >= 10) {
-            glyphs[count++] = digits[minutes / 10];
-        }
-        if (minutes > 0) {
-            glyphs[count++] = digits[minutes % 10];
-        }
-    } else if (layout == Layout::Azerty) {
-        glyphs[count++] = a;
-        glyphs[count++] = z;
-    } else if (layout == Layout::Russian) {
-        glyphs[count++] = er;
-        glyphs[count++] = u;
+    glyphs[count++] = pause;
+    minutes = std::min(minutes, 99U);
+    if (minutes >= 10) {
+        glyphs[count++] = digits[minutes / 10];
     }
-    if (!count) {
-        return;
+    if (minutes > 0) {
+        glyphs[count++] = digits[minutes % 10];
     }
     const int scale = std::max(1, size / 24);
     const int columns = 1 + 4 * static_cast<int>(count);
@@ -2008,8 +2027,10 @@ HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, L
         if (color && original.hbmColor &&
             GetDIBits(dc, original.hbmColor, 0, size, bits, &bitmap, DIB_RGB_COLORS) == size) {
             auto* pixels = static_cast<DWORD*>(bits);
-            if (state != SwitcherState::Disabled) {
-                PaintTrayBadge(pixels, size, state, pauseMinutes, layout);
+            if (state == SwitcherState::Enabled) {
+                PaintLayoutIcon(pixels, size, layout);
+            } else if (state == SwitcherState::Paused) {
+                PaintPauseBadge(pixels, size, pauseMinutes);
             } else {
                 for (int i = 0; i < size * size; ++i) {
                     const DWORD pixel = pixels[i];

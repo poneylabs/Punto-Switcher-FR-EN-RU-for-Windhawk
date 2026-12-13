@@ -273,11 +273,31 @@ int main() {
               pausedSmall != TrayPixels(16, SwitcherState::Paused, 9),
           "16 px tray icon displays the pause mark and the remaining minutes");
     for (const int size : {16, 32}) {
+        const auto baseIcon = TrayPixels(size, SwitcherState::Enabled);
         const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Azerty);
         const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Russian);
-        check(!azertyIcon.empty() && !russianIcon.empty() && azertyIcon != russianIcon &&
-                  azertyIcon != TrayPixels(size, SwitcherState::Enabled),
-              "layout badges are distinct from each other and from the base icon");
+        check(azertyIcon != russianIcon, "layout icons have distinct letterforms");
+        for (const auto* icon : {&azertyIcon, &russianIcon}) {
+            const int height = size * 9 / 16;
+            const int top = (size - height) / 2;
+            bool matches = icon->size() == size * size && baseIcon.size() == icon->size();
+            for (int y = 0; matches && y < size; ++y) {
+                bool white = false;
+                for (int x = 0; matches && x < size; ++x) {
+                    const DWORD pixel = (*icon)[y * size + x];
+                    const DWORD alpha = pixel >> 24;
+                    const DWORD color = pixel & 0x00ffffff;
+                    const DWORD blue = ((alpha * 8 / 255) << 16) |
+                                       ((alpha * 120 / 255) << 8) | (alpha * 237 / 255);
+                    const bool letter = alpha != 0 && color == alpha * 0x00010101;
+                    matches = alpha == baseIcon[y * size + x] >> 24 &&
+                              (letter || color == blue);
+                    white |= letter;
+                }
+                matches = matches && white == (y >= top && y < top + height);
+            }
+            check(matches, "centered layout letters replace the artwork and retain its silhouette");
+        }
         check(TrayPixels(size, SwitcherState::Paused, 5, Layout::Russian) ==
                   TrayPixels(size, SwitcherState::Paused, 5, Layout::Azerty) &&
                   TrayPixels(size, SwitcherState::Disabled, 0, Layout::Russian) ==
