@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.15
+// @version         0.1.16
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
@@ -44,7 +44,7 @@ Windows UI Automation. В Блокноте Windows 11 можно выделит�
 крупными буквами AZ или РУ.
 На паузе значок жёлтый и продолжает показывать AZ или РУ.
 Оставшееся время видно при наведении.
-При отключении значок красный.
+При отключении значок красный и также показывает текущую раскладку.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
 соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
 
@@ -1436,28 +1436,24 @@ struct UpdateTray {
         const auto now = SystemTimeTicks();
         const auto state = SwitcherStateAt(deadline, now);
         const int size = GetSystemMetrics(SM_CXSMICON);
-        Layout layout = Layout::Other;
+        HKL hkl = CurrentTarget().hkl;
+        if (!hkl) {
+            if (const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr)) {
+                hkl = GetKeyboardLayout(thread);
+            }
+        }
+        const Layout layout = IdentifyLayout(hkl);
         std::wstring tip = L"FR-RU Switcher";
         if (state == SwitcherState::Disabled) {
             tip += L" — disabled";
-        } else {
-            const Target current = CurrentTarget();
-            HKL hkl = current.hkl;
-            if (!hkl) {
-                if (const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr)) {
-                    hkl = GetKeyboardLayout(thread);
-                }
-            }
-            layout = IdentifyLayout(hkl);
-            if (state == SwitcherState::Paused) {
-                const auto seconds = (deadline - now + 9999999) / 10000000;
-                tip += L" — paused (" + std::to_wstring(seconds / 60) +
-                    (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60) + L" left)";
-            } else if (layout == Layout::Azerty) {
-                tip += L" — AZ (AZERTY)";
-            } else if (layout == Layout::Russian) {
-                tip += L" — РУ (ЙЦУКЕН)";
-            }
+        } else if (state == SwitcherState::Paused) {
+            const auto seconds = (deadline - now + 9999999) / 10000000;
+            tip += L" — paused (" + std::to_wstring(seconds / 60) +
+                (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60) + L" left)";
+        } else if (layout == Layout::Azerty) {
+            tip += L" — AZ (AZERTY)";
+        } else if (layout == Layout::Russian) {
+            tip += L" — РУ (ЙЦУКЕН)";
         }
         if (!customIcon || state != iconState || size != iconSize || layout != iconLayout) {
             if (const HICON replacement = CreateSwitcherIcon(size, state, layout)) {
@@ -1934,7 +1930,7 @@ HICON LoadBaseSwitcherIcon(int size) {
 constexpr DWORD kPausedBackground = 0xffffcb21;
 constexpr DWORD kPausedLetterColor = 0xff18243d;
 
-bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout, bool paused) {
+bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout, SwitcherState state) {
     ULONG_PTR token = 0;
     Gdiplus::GdiplusStartupInput config;
     if (Gdiplus::GdiplusStartup(&token, &config, nullptr) != Gdiplus::Ok) {
@@ -1959,11 +1955,17 @@ bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout, bool paused) {
         silhouette.AddBezier(0.65f, 64.0f, 0.65f, 41.0f, 2.0f, 24.8f, 13.0f, 13.8f);
         silhouette.AddBezier(13.0f, 13.8f, 25.0f, 1.8f, 41.0f, 1.15f, 64.0f, 1.15f);
         silhouette.CloseFigure();
-        const Gdiplus::SolidBrush background(Gdiplus::Color(paused ? kPausedBackground : 0xff0176fa));
+        DWORD backgroundColor = 0xff0176fa;
+        if (state == SwitcherState::Paused) {
+            backgroundColor = kPausedBackground;
+        } else if (state == SwitcherState::Disabled) {
+            backgroundColor = 0xfffa233f;
+        }
+        const Gdiplus::SolidBrush background{Gdiplus::Color(backgroundColor)};
         drawn = graphics.FillPath(&background, &silhouette);
 
         // A slightly heavier stroke keeps the letters distinct at 16 px.
-        Gdiplus::Pen stroke(Gdiplus::Color(paused ? kPausedLetterColor : 0xfffcfbfc),
+        Gdiplus::Pen stroke(Gdiplus::Color(state == SwitcherState::Paused ? kPausedLetterColor : 0xfffcfbfc),
                             size <= 20 ? 12.5f : 10.5f);
         stroke.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
         stroke.SetLineJoin(Gdiplus::LineJoinRound);
@@ -2033,14 +2035,14 @@ HICON CreateSwitcherIcon(int size, SwitcherState state, Layout layout) {
         bitmap.bmiHeader.biCompression = BI_RGB;
         void* bits = nullptr;
         HBITMAP color = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
-        const bool drawLayout = state != SwitcherState::Disabled && layout != Layout::Other;
+        const bool drawLayout = layout != Layout::Other;
         if (color && (drawLayout ||
                       (original.hbmColor &&
                        GetDIBits(dc, original.hbmColor, 0, size, bits, &bitmap, DIB_RGB_COLORS) == size))) {
             auto* pixels = static_cast<DWORD*>(bits);
             bool painted = true;
             if (drawLayout) {
-                painted = PaintLayoutIcon(pixels, size, layout, state == SwitcherState::Paused);
+                painted = PaintLayoutIcon(pixels, size, layout, state);
             } else if (state == SwitcherState::Paused) {
                 PaintPausedIcon(pixels, size);
             } else {

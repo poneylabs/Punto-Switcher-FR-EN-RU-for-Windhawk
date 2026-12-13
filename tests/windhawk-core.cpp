@@ -360,9 +360,21 @@ int main() {
                       whiteInk && smoothEdges && inkCentered,
                   "rounded layout letters are antialiased inside a matching silhouette");
         }
-        check(TrayPixels(size, SwitcherState::Disabled, Layout::Russian) ==
-                  TrayPixels(size, SwitcherState::Disabled, Layout::Azerty),
-              "disabled appearance takes priority over the layout letters");
+        const auto disabledAzerty = TrayPixels(size, SwitcherState::Disabled, Layout::Azerty);
+        const auto disabledRussian = TrayPixels(size, SwitcherState::Disabled, Layout::Russian);
+        const auto disabledOther = TrayPixels(size, SwitcherState::Disabled);
+        check(disabledAzerty != disabledRussian && disabledAzerty != disabledOther && disabledRussian != disabledOther,
+              "disabled icons distinguish AZERTY, Russian and other layouts");
+        for (const auto* icon : {&disabledAzerty, &disabledRussian}) {
+            const bool dimensions = icon->size() == size * size;
+            const DWORD redBackground = dimensions ? (*icon)[(size / 6) * size + size / 2] : 0;
+            const bool whiteLetters = std::any_of(icon->begin(), icon->end(), [](DWORD pixel) {
+                return (pixel >> 24) >= 230 && ((pixel >> 8) & 0xff) > 220 && (pixel & 0xff) > 220;
+            });
+            check(dimensions && (icon->front() >> 24) == 0 && ((redBackground >> 16) & 0xff) > 225 &&
+                      ((redBackground >> 8) & 0xff) < 70 && (redBackground & 0xff) < 100 && whiteLetters,
+                  "disabled layout icon is red with white letters and transparent corners");
+        }
     }
 
     if (failures == 0) {
