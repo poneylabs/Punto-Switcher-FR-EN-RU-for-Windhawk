@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.6
+// @version         0.1.7
 // @include         windhawk-mod.exe
 // @architecture    x86-64
 // @compilerOptions -luser32 -lwinhttp -lshell32 -lole32
@@ -28,7 +28,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 Исправление обрабатывается локально. Мод не пишет историю ввода и не использует
 буфер обмена. Закройте версию AutoHotkey перед включением мода.
 
-Проверку новых релизов этого мода на GitHub можно отключить в настройках.
+Автоматическую проверку релизов на GitHub можно отключить в настройках.
+Чтобы проверить вручную, нажмите значок FR-RU Switcher в области уведомлений
+Windows или выберите **Check for updates** в меню значка.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
 соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
 
@@ -44,8 +46,8 @@ Windows (FR или ENG), если он уже использовался. Одн
 - autoCorrect: true
   $name: Автозамена по пробелу
 - checkUpdates: true
-  $name: Проверять обновления на GitHub
-  $description: Предлагать установку новых релизов FR-RU Switcher. Набранный текст не отправляется.
+  $name: Проверять обновления автоматически
+  $description: Проверять новые релизы FR-RU Switcher на GitHub раз в день.
 - customFrenchWords: ""
   $name: Свои французские и английские слова
   $description: Введите слова через пробел или запятую (например, résidence workflow).
@@ -616,7 +618,9 @@ void WhTool_ModUninit() {
         // Закрыть диалог обновления, если мод выключен или настройки сохранены.
         while (WaitForSingleObject(updateWorker, 100) == WAIT_TIMEOUT) {
             EnumThreadWindows(updateThreadId, [](HWND window, LPARAM) -> BOOL {
-                PostMessageW(window, WM_CLOSE, 0, 0);
+                wchar_t name[16]{};
+                GetClassNameW(window, name, std::size(name));
+                PostMessageW(window, wcscmp(name, L"#32770") == 0 ? WM_CLOSE : WM_CANCELMODE, 0, 0);
                 return TRUE;
             }, 0);
         }
@@ -653,9 +657,7 @@ BOOL WhTool_ModInit() {
         Wh_Log(L"Could not initialize FR-RU Switcher layouts or input hooks");
         return FALSE;
     }
-    if (Wh_GetIntSetting(L"checkUpdates")) {
-        updateWorker = CreateThread(nullptr, 0, RunUpdateChecker, nullptr, 0, &updateThreadId);
-    }
+    updateWorker = CreateThread(nullptr, 0, RunUpdateChecker, nullptr, 0, &updateThreadId);
     return TRUE;
 }
 
@@ -707,16 +709,19 @@ std::optional<std::array<unsigned, 3>> ParseUpdateVersion(std::wstring_view vers
     return parts;
 }
 
-std::wstring NewerRelease(std::wstring_view location, std::wstring_view current) {
+std::optional<std::wstring> NewerRelease(std::wstring_view location, std::wstring_view current) {
     const auto prefix = std::wstring(L"https://github.com") + std::wstring(kUpdateRepo) + L"download/v";
     if (!location.starts_with(prefix) || !location.ends_with(kUpdateAsset) ||
         location.size() <= prefix.size() + kUpdateAsset.size()) {
-        return {};
+        return std::nullopt;
     }
     const auto version = location.substr(prefix.size(), location.size() - prefix.size() - kUpdateAsset.size());
     const auto latest = ParseUpdateVersion(version);
     const auto installed = ParseUpdateVersion(current);
-    return latest && installed && *latest > *installed ? std::wstring(version) : std::wstring{};
+    if (!latest || !installed) {
+        return std::nullopt;
+    }
+    return *latest > *installed ? std::wstring(version) : std::wstring{};
 }
 
 InternetHandle OpenUpdateSession() {
@@ -766,14 +771,14 @@ std::wstring UpdateRedirect(HINTERNET request) {
     return std::wstring(location, size / sizeof(wchar_t));
 }
 
-std::wstring CheckLatestRelease(std::wstring_view installed = WH_MOD_VERSION) {
+std::optional<std::wstring> CheckLatestRelease(std::wstring_view installed = WH_MOD_VERSION) {
     auto session = OpenUpdateSession();
     if (!session) {
-        return {};
+        return std::nullopt;
     }
     InternetHandle connection(WinHttpConnect(session.get(), L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!connection) {
-        return {};
+        return std::nullopt;
     }
     const auto path = std::wstring(kUpdateRepo) + L"latest/download" + std::wstring(kUpdateAsset);
     auto request = RequestUpdateFile(connection.get(), L"HEAD", path);
@@ -936,31 +941,179 @@ void InstallUpdate(const std::wstring& version) {
     }
 }
 
-DWORD WINAPI RunUpdateChecker(void*) {
-    if (WaitForSingleObject(stop, 10000) != WAIT_TIMEOUT) {
-        return 0;
+constexpr UINT kUpdateTrayMessage = WM_APP + 1;
+
+struct UpdateTray {
+    static constexpr wchar_t kWindowClass[] = L"FR-RU Switcher Update Tray";
+    static constexpr UINT kCheckCommand = 1;
+
+    HINSTANCE module = nullptr;
+    HWND window = nullptr;
+    UINT taskbarCreated = 0;
+    bool requested = false;
+    bool checking = false;
+
+    void AddIcon() const {
+        NOTIFYICONDATAW icon{sizeof(icon)};
+        icon.hWnd = window;
+        icon.uID = 1;
+        icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+        icon.uCallbackMessage = kUpdateTrayMessage;
+        icon.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+        wcscpy_s(icon.szTip, std::size(icon.szTip), L"FR-RU Switcher");
+        if (Shell_NotifyIconW(NIM_ADD, &icon)) {
+            icon.uVersion = NOTIFYICON_VERSION_4;
+            Shell_NotifyIconW(NIM_SETVERSION, &icon);
+        }
     }
-    do {
-        FILETIME now{};
-        GetSystemTimeAsFileTime(&now);
-        const auto ticks = (static_cast<ULONGLONG>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
-        const int today = static_cast<int>(ticks / (24ULL * 60 * 60 * 10000000));
-        if (Wh_GetIntValue(L"lastUpdateCheckDay", -1) == today) {
-            continue;
+
+    void ShowMenu() {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) {
+            return;
         }
+        AppendMenuW(menu, MF_STRING | (checking ? MF_GRAYED : 0), kCheckCommand, L"Check for updates");
+        NOTIFYICONIDENTIFIER icon{sizeof(icon)};
+        icon.hWnd = window;
+        icon.uID = 1;
+        RECT rect{};
+        POINT anchor{};
+        if (SUCCEEDED(Shell_NotifyIconGetRect(&icon, &rect))) {
+            anchor = {rect.left, rect.top};
+        } else {
+            GetCursorPos(&anchor);
+        }
+        SetForegroundWindow(window);
+        const auto command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                            anchor.x, anchor.y, 0, window, nullptr);
+        PostMessageW(window, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        if (command == kCheckCommand && !checking) {
+            requested = true;
+        }
+    }
+
+    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
+        auto* tray = reinterpret_cast<UpdateTray*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (message == WM_NCCREATE) {
+            tray = static_cast<UpdateTray*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(tray));
+        }
+        if (tray && message == kUpdateTrayMessage) {
+            switch (LOWORD(lParam)) {
+            case WM_LBUTTONUP:
+            case NIN_SELECT:
+            case NIN_KEYSELECT:
+                if (!tray->checking) {
+                    tray->requested = true;
+                }
+                break;
+            case WM_CONTEXTMENU:
+                tray->ShowMenu();
+                break;
+            }
+            return 0;
+        }
+        if (tray && tray->taskbarCreated && message == tray->taskbarCreated) {
+            tray->AddIcon();
+            return 0;
+        }
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+    }
+
+    explicit UpdateTray(HINSTANCE instance) : module(instance) {
+        taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        WNDCLASSW cls{};
+        cls.lpfnWndProc = WindowProc;
+        cls.hInstance = module;
+        cls.lpszClassName = kWindowClass;
+        if (RegisterClassW(&cls)) {
+            window = CreateWindowExW(WS_EX_TOOLWINDOW, kWindowClass, L"FR-RU Switcher", WS_POPUP,
+                                     0, 0, 0, 0, nullptr, nullptr, module, this);
+            if (window) {
+                AddIcon();
+            }
+        }
+    }
+
+    ~UpdateTray() {
+        if (window) {
+            NOTIFYICONDATAW icon{sizeof(icon)};
+            icon.hWnd = window;
+            icon.uID = 1;
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+            DestroyWindow(window);
+        }
+        UnregisterClassW(kWindowClass, module);
+    }
+};
+
+void CheckAndOfferUpdate(bool manual) {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    const auto ticks = (static_cast<ULONGLONG>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+    const int today = static_cast<int>(ticks / (24ULL * 60 * 60 * 10000000));
+    if (!manual && Wh_GetIntValue(L"lastUpdateCheckDay", -1) == today) {
+        return;
+    }
+    const auto version = CheckLatestRelease();
+    if (StoppingUpdateChecker()) {
+        return;
+    }
+    if (version || !manual) {
         Wh_SetIntValue(L"lastUpdateCheckDay", today);
-        const auto version = CheckLatestRelease();
-        if (version.empty() || StoppingUpdateChecker()) {
+    }
+    if (!version) {
+        if (manual) {
+            ShowUpdateError(L"Не удалось проверить обновления на GitHub. Попробуйте позже.");
+        }
+        return;
+    }
+    if (version->empty()) {
+        if (manual) {
+            MessageBoxW(nullptr, L"Новой версии нет. Установлена версия " WH_MOD_VERSION L".",
+                        L"FR-RU Switcher", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
+        return;
+    }
+    const auto message = L"На GitHub доступна версия " + *version +
+        L". Windhawk соберёт её и сохранит пользовательские словари. Обновить сейчас?";
+    if (MessageBoxW(nullptr, message.c_str(), L"FR-RU Switcher",
+                    MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDOK &&
+        !StoppingUpdateChecker()) {
+        InstallUpdate(*version);
+    }
+}
+
+DWORD WINAPI RunUpdateChecker(void*) {
+    UpdateTray tray(windhawk_tool_mod::GetCurrentModuleHandle());
+    const bool automatic = Wh_GetIntSetting(L"checkUpdates") != 0;
+    ULONGLONG nextCheck = GetTickCount64() + 10000;
+    while (!StoppingUpdateChecker()) {
+        const auto now = GetTickCount64();
+        if (tray.requested || (automatic && now >= nextCheck)) {
+            const bool manual = tray.requested;
+            tray.requested = false;
+            tray.checking = true;
+            CheckAndOfferUpdate(manual);
+            tray.checking = false;
+            if (automatic && now >= nextCheck) {
+                nextCheck = GetTickCount64() + kCheckInterval;
+            }
             continue;
         }
-        const auto message = L"На GitHub доступна версия " + version +
-            L". Windhawk соберёт её и сохранит пользовательские словари. Обновить сейчас?";
-        if (MessageBoxW(nullptr, message.c_str(), L"FR-RU Switcher",
-                        MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDOK &&
-            !StoppingUpdateChecker()) {
-            InstallUpdate(version);
+        const DWORD timeout = automatic ? static_cast<DWORD>(nextCheck - now) : INFINITE;
+        const DWORD result = MsgWaitForMultipleObjects(1, &stop, FALSE, timeout, QS_ALLINPUT);
+        if (result == WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        } else if (result != WAIT_TIMEOUT) {
+            break;
         }
-    } while (WaitForSingleObject(stop, kCheckInterval) == WAIT_TIMEOUT);
+    }
     return 0;
 }
 

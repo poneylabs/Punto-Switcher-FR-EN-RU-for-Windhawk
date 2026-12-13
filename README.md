@@ -34,7 +34,9 @@ Open **FR-RU Switcher** settings in Windhawk to add your own French, English or 
 
 ## Update an installed mod
 
-Starting with **0.1.6**, the mod checks this repository's GitHub releases in the background about once a day. If a newer version is available, it asks before downloading the file. After you confirm, Windhawk CLI compiles and installs the update in place. Windows may show an administrator prompt. Your custom dictionaries stay in **Settings**. Turn off **Проверять обновления на GitHub** in the mod settings to disable the check.
+Starting with **0.1.6**, the mod checks this repository's GitHub releases in the background about once a day. If a newer version is available, it asks before downloading the file. After you confirm, Windhawk CLI compiles and installs the update in place. Windows may show an administrator prompt. Your custom dictionaries stay in **Settings**. Use **Проверять обновления автоматически** in the mod settings to turn the daily check off.
+
+Starting with **0.1.7**, click the **FR-RU Switcher** icon in the Windows notification area or right-click it and choose **Check for updates**. This checks right away, even if the daily check is off. Look under the hidden-icons arrow if the icon is missing from the taskbar.
 
 Use the steps below for the first update from 0.1.5 or earlier, or whenever you want to update manually.
 
