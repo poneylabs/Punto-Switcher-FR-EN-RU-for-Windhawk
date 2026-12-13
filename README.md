@@ -6,9 +6,9 @@
 
 Common short words are included. For example, `yf ` becomes `на ` and switches to Russian, while `йт ` becomes `an ` and switches back to AZERTY.
 
-A single Caps Lock press toggles capitalization. Press it twice within 300 ms to restore the previous Caps Lock state and correct the last word typed in the current field. Corrections work offline. The mod does not use the clipboard or log typing.
+A single **Caps Lock** press toggles capitalization. Press it twice within 300 ms to restore the previous Caps Lock state and correct the selected text or the last word typed in the current field. Corrections work offline. The mod does not use the clipboard or log typing.
 
-Starting with **0.1.10**, select a phrase inside an editable field and press **Tab** twice within 300 ms to convert the selection and switch the input layout. This works with a single line of up to 512 characters in fields that expose editable text selections through Windows UI Automation. A plain single Tab can be delayed by up to 300 ms. Turn off **Исправлять выделенный текст двойным Tab** in the mod settings to remove that delay.
+Starting with **0.1.13**, double **Caps Lock** corrects selections of up to 512 characters in editable fields that expose the selection through Windows UI Automation. In Windows 11 Notepad and other Rich Edit controls, you can select several lines. If the selection contains both Cyrillic and Latin words, the mod corrects recognized layout mistakes. It switches layouts when the corrected text uses a single alphabet. Tab works as usual.
 
 ## Install
 

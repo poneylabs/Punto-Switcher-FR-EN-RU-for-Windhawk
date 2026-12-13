@@ -146,11 +146,48 @@ int main() {
               ReplayReplacement(ReplacementKeys({}, frenchHkl, false, false, selectedAzerty->text),
                                 L"", frenchHkl, false) == selectedAzerty->text,
           "selection to AZERTY uses the physical keys of the whole phrase");
-    check(!ConvertSelection(L"ghbdtn мир", frenchHkl, russianHkl) &&
-              !ConvertSelection(L"ghbdtn\nqwert", frenchHkl, russianHkl) &&
+    const auto selectedMixed = ConvertSelection(L"ghbdtn\tмир\r\nbonjour жуксш", frenchHkl, russianHkl);
+    check(selectedMixed && !selectedMixed->layout && selectedMixed->text == L"привет\tмир\r\nbonjour merci",
+          "mixed selection corrects recognized mistakes and preserves the other words and separators");
+    const auto selectedLines = ConvertSelection(L"ghbdtn\r\ncgfcb;j", frenchHkl, russianHkl);
+    check(selectedLines && selectedLines->layout == russianHkl && selectedLines->text == L"привет\r\nспасибо" &&
+              ReplacementKeys({}, russianHkl, false, false, selectedLines->text).empty(),
+          "selected lines preserve their newline without sending Enter to the editor");
+    check(!ConvertSelection(L"bonjour мир", frenchHkl, russianHkl) &&
               !ConvertSelection(L"123", frenchHkl, russianHkl) &&
+              !ConvertSelection(L"ghbdtn\x1f", frenchHkl, russianHkl) &&
               !ConvertSelection(std::wstring(kMaxSelection + 1, L'a'), frenchHkl, russianHkl),
-          "selection rejects mixed, multiline, nonalphabetic and oversized text");
+          "selection leaves correct mixed words untouched and rejects unsupported controls and oversized text");
+    const auto selectedNotepad = ConvertSelection(L"ghbdtn\r\nghbdtn\r\n\r\nпривет", frenchHkl, russianHkl);
+    check(selectedNotepad && selectedNotepad->layout == russianHkl &&
+              selectedNotepad->text == L"привет\r\nпривет\r\n\r\nпривет",
+          "the reported Notepad selection keeps the blank line and the correctly typed word");
+    constexpr wchar_t original[] = L"[ghbdtn\r\nghbdtn\r\n\r\nпривет]";
+    HMODULE richEdit = LoadLibraryExW(L"Msftedit.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HWND edit = richEdit ? CreateWindowExW(0, L"RICHEDIT50W", original, WS_POPUP | ES_MULTILINE,
+                                          0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)
+                        : nullptr;
+    check(edit != nullptr, "Rich Edit fixture");
+    if (edit) {
+        wchar_t contents[64]{};
+        check(NativeEditHasEmptySelection(edit), "native editor detects the caret without a UI Automation round trip");
+        // Rich Edit counts each of the three line endings as one selection position.
+        SendMessageW(edit, EM_SETSEL, 1, std::size(original) - 5);
+        check(!NativeEditHasEmptySelection(edit) && selectedNotepad &&
+                  ReplaceRichEditSelection(edit, selectedNotepad->text) &&
+                  GetWindowTextW(edit, contents, std::size(contents)) &&
+                  std::wstring_view(contents) == L"[привет\r\nпривет\r\n\r\nпривет]",
+              "native replacement keeps unselected text and line breaks intact");
+        SendMessageW(edit, EM_UNDO, 0, 0);
+        check(GetWindowTextW(edit, contents, std::size(contents)) && std::wstring_view(contents) == original,
+              "native selection replacement can be undone");
+        SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+        check(!ReplaceRichEditSelection(edit, L"text"), "native replacement rejects a read-only editor");
+        DestroyWindow(edit);
+    }
+    if (richEdit) {
+        FreeLibrary(richEdit);
+    }
     const Word unknown = FromKeys(L"qwert", frenchHkl);
     check(unknown.converted == L"фяуке" && !IsKnownCorrection(unknown, Layout::Azerty),
           "manual conversion outside dictionaries");
@@ -249,6 +286,14 @@ int main() {
     key.vkCode = VK_SPACE;
     check(!ProcessKey(key, true), "paused switcher passes Space through");
     SetSwitcherDeadline(0);
+    key.vkCode = VK_TAB;
+    check(!ProcessKey(key, true) && !ProcessKey(key, false), "Tab passes through without a gesture timer");
+    capsDown = firstCapsPress = correctOnCapsRelease = false;
+    const bool initialCaps = capsOn;
+    key.vkCode = VK_CAPITAL;
+    check(!ProcessKey(key, true) && capsDown && capsOn != initialCaps &&
+              ProcessKey(key, true) && !ProcessKey(key, false) && !capsDown && capsOn != initialCaps,
+          "a single Caps Lock press toggles once when held");
     for (const int size : {16, 32}) {
         HICON icon = CreateSwitcherIcon(size);
         check(icon != nullptr, "embedded tray icon loads through Windows");

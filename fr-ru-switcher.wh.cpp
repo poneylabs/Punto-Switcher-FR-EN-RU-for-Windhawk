@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.12
+// @version         0.1.13
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
@@ -14,12 +14,14 @@
 После пробела известное слово в неверной раскладке исправляется, а язык ввода
 переключается. Французские и английские слова вместе распознаются на AZERTY,
 а русские — на ЙЦУКЕН. При возврате на AZERTY мод выбирает последний её профиль
-Windows (FR или ENG), если он уже использовался. Одно нажатие Caps Lock меняет регистр. Два нажатия за 300 мс
-возвращают регистр и исправляют последнее набранное слово даже вне словаря.
-После движения курсора или смены поля начните набирать слово заново.
-Чтобы исправить выделенную фразу в редактируемом поле, дважды нажмите Tab
-за 300 мс. Мод поддерживает выделение в одной строке до 512 символов в
-приложениях, которые предоставляют его через Windows UI Automation.
+Windows (FR или ENG), если он уже использовался. Одно нажатие Caps Lock меняет
+регистр. Два нажатия за 300 мс возвращают регистр и исправляют выделенный текст
+или последнее набранное слово. После движения курсора или смены поля начните
+набирать слово заново для исправления без выделения.
+
+Мод работает с выделением до 512 символов в редактируемых полях с поддержкой
+Windows UI Automation. В Блокноте Windows 11 можно выделить несколько строк.
+В смешанном тексте мод исправляет известные слова, набранные в неверной раскладке.
 
 Чтобы добавить свои слова, откройте настройки мода, укажите слова в правильной
 раскладке в поле нужного языка и сохраните настройки. Слова можно разделять
@@ -56,9 +58,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 /*
 - autoCorrect: true
   $name: Автозамена по пробелу
-- doubleTabSelection: true
-  $name: Исправлять выделенный текст двойным Tab
-  $description: Два нажатия Tab за 300 мс. Одиночный Tab может сработать с задержкой до 300 мс.
+- capsLockSelection: true
+  $name: Исправлять выделенный текст двойным Caps Lock
+  $description: Два нажатия Caps Lock за 300 мс. Без выделения исправляется последнее слово.
 - checkUpdates: true
   $name: Проверять обновления автоматически
   $description: Проверять релизы на GitHub раз в день. Кнопка Check for updates на этой вкладке сразу запрашивает проверку.
@@ -175,7 +177,7 @@ constexpr std::wstring_view kWhitespace = L" \t\r\n\v\f";
 constexpr std::wstring_view kCustomWordSeparators = L" \t\r\n\v\f,;";
 Dictionary latinWords, russianWords, excludedApps;
 HKL frenchHkl, russianHkl, lastAzertyHkl;
-bool autoCorrect, doubleTabSelection;
+bool autoCorrect, capsLockSelection;
 Target target;
 Word word;
 bool excluded;
@@ -321,15 +323,22 @@ bool ExcludedWindow(HWND window) {
     return ExcludedName(Lower(name ? name + 1 : path));
 }
 
-bool PasswordEdit(HWND focus) {
+std::wstring WindowClass(HWND window) {
     wchar_t cls[64]{};
-    GetClassNameW(focus, cls, static_cast<int>(std::size(cls)));
-    std::wstring name = Lower(cls);
-    return (name == L"edit" || name.starts_with(L"richedit")) &&
+    GetClassNameW(window, cls, static_cast<int>(std::size(cls)));
+    return Lower(cls);
+}
+
+bool IsEditClass(std::wstring_view name) {
+    return name == L"edit" || name.starts_with(L"richedit");
+}
+
+bool PasswordEdit(HWND focus) {
+    return IsEditClass(WindowClass(focus)) &&
            (GetWindowLongPtrW(focus, GWL_STYLE) & ES_PASSWORD);
 }
 
-bool UpdateTarget() {
+bool UpdateTarget(bool forSelection = false) {
     const Target current = CurrentTarget();
     if (!(current == target)) {
         word.Clear();
@@ -341,7 +350,7 @@ bool UpdateTarget() {
         target = current;
     }
     if (!target.focus || excluded || PasswordEdit(target.focus) ||
-        IdentifyLayout(target.hkl) == Layout::Other) {
+        (!forSelection && IdentifyLayout(target.hkl) == Layout::Other)) {
         word.Clear();
         return false;
     }
@@ -526,7 +535,7 @@ bool IsDown(int vk) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
-bool TabModifiersDown() {
+bool CorrectionModifiersDown() {
     return IsDown(VK_SHIFT) || IsDown(VK_CONTROL) || IsDown(VK_MENU) ||
            IsDown(VK_LWIN) || IsDown(VK_RWIN);
 }
@@ -538,35 +547,33 @@ struct SelectionReplacement {
     std::wstring text;
 };
 
-std::optional<SelectionReplacement> ConvertSelection(std::wstring_view selected, HKL azerty, HKL russian) {
-    if (selected.empty() || selected.size() > kMaxSelection) {
-        return std::nullopt;
-    }
+enum class SelectionScript { Other, Latin, Russian, Mixed };
+
+SelectionScript ScriptOf(std::wstring_view text) {
     bool hasLatin = false;
     bool hasRussian = false;
-    for (wchar_t ch : selected) {
-        if (ch < L' ' || ch == 0x2028 || ch == 0x2029) {
-            return std::nullopt;
-        }
+    for (wchar_t ch : text) {
         if ((ch >= L'А' && ch <= L'я') || ch == L'Ё' || ch == L'ё') {
             hasRussian = true;
         } else if (IsCharAlphaW(ch)) {
             if (ch > 0x024f) {
-                return std::nullopt;
+                return SelectionScript::Other;
             }
             hasLatin = true;
         }
     }
-    if (hasLatin == hasRussian) {
-        return std::nullopt;
+    if (hasLatin && hasRussian) {
+        return SelectionScript::Mixed;
     }
-    const HKL source = hasLatin ? azerty : russian;
-    SelectionReplacement result{hasLatin ? russian : azerty, {}};
-    result.text.reserve(selected.size());
+    return hasLatin ? SelectionScript::Latin : hasRussian ? SelectionScript::Russian : SelectionScript::Other;
+}
+
+std::wstring ConvertSelectionKeys(std::wstring_view selected, HKL source, HKL destination) {
+    std::wstring result;
+    result.reserve(selected.size());
     for (wchar_t ch : selected) {
-        // Spaces and digits are common to both layouts and should stay as displayed.
-        if (ch == L' ' || (ch >= L'0' && ch <= L'9')) {
-            result.text.push_back(ch);
+        if (kWhitespace.find(ch) != std::wstring_view::npos || (ch >= L'0' && ch <= L'9')) {
+            result.push_back(ch);
             continue;
         }
         const SHORT key = VkKeyScanExW(ch, source);
@@ -575,47 +582,117 @@ std::optional<SelectionReplacement> ConvertSelection(std::wstring_view selected,
         const bool shifted = HIBYTE(key) != 0;
         if (key == -1 || HIBYTE(key) > 1 || !scan ||
             KeyChar(scan, vk, source, shifted, false) != ch) {
-            return std::nullopt;
+            if (IsCharAlphaW(ch)) {
+                return {};
+            }
+            result.push_back(ch);
+            continue;
         }
-        const UINT otherVk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, result.layout);
-        const wchar_t converted = KeyChar(scan, otherVk, result.layout, shifted, false);
+        const UINT otherVk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, destination);
+        const wchar_t converted = KeyChar(scan, otherVk, destination, shifted, false);
         if (!converted) {
-            return std::nullopt;
+            return {};
         }
-        result.text.push_back(converted);
+        result.push_back(converted);
     }
     return result;
 }
 
+std::optional<SelectionReplacement> ConvertSelection(std::wstring_view selected, HKL azerty, HKL russian) {
+    if (selected.empty() || selected.size() > kMaxSelection ||
+        std::any_of(selected.begin(), selected.end(), [](wchar_t ch) {
+            return ch < L' ' && ch != L'\r' && ch != L'\n' && ch != L'\t';
+        })) {
+        return std::nullopt;
+    }
+    const auto script = ScriptOf(selected);
+    if (script == SelectionScript::Other) {
+        return std::nullopt;
+    }
+    if (script != SelectionScript::Mixed) {
+        const bool latin = script == SelectionScript::Latin;
+        const HKL destination = latin ? russian : azerty;
+        auto text = ConvertSelectionKeys(selected, latin ? azerty : russian, destination);
+        if (text.empty() || text == selected) {
+            return std::nullopt;
+        }
+        return SelectionReplacement{destination, std::move(text)};
+    }
+
+    // In mixed text, keep words that are already valid and correct only known mistakes.
+    std::wstring text(selected);
+    for (size_t start = selected.find_first_not_of(kWhitespace); start != std::wstring_view::npos;) {
+        const size_t end = selected.find_first_of(kWhitespace, start);
+        const auto token = selected.substr(start, end - start);
+        const auto tokenScript = ScriptOf(token);
+        if (tokenScript == SelectionScript::Latin || tokenScript == SelectionScript::Russian) {
+            const bool latin = tokenScript == SelectionScript::Latin;
+            Word candidate{std::wstring(token), ConvertSelectionKeys(token, latin ? azerty : russian,
+                                                                      latin ? russian : azerty)};
+            if (!candidate.converted.empty() && IsKnownCorrection(candidate, latin ? Layout::Azerty : Layout::Russian)) {
+                text.replace(start, token.size(), candidate.converted);
+            }
+        }
+        start = selected.find_first_not_of(kWhitespace, end);
+    }
+    if (text == selected) {
+        return std::nullopt;
+    }
+    const auto correctedScript = ScriptOf(text);
+    const HKL layout = correctedScript == SelectionScript::Latin ? azerty :
+                       correctedScript == SelectionScript::Russian ? russian : nullptr;
+    return SelectionReplacement{layout, std::move(text)};
+}
+
 using Microsoft::WRL::ComPtr;
 
-std::optional<std::wstring> ReadSelectedText(IUIAutomation& automation, const Target& original) {
+struct SelectedText {
+    bool canCorrectWord = true;
+    std::wstring text;
+};
+
+SelectedText ReadSelectedText(IUIAutomation& automation, const Target& original) {
     if (!(CurrentTarget() == original)) {
-        return std::nullopt;
+        return {};
     }
     ComPtr<IUIAutomationElement> element;
     DWORD process = 0;
     GetWindowThreadProcessId(original.focus, &process);
     int elementProcess = 0;
-    BOOL password = TRUE;
     if (FAILED(automation.GetFocusedElement(element.GetAddressOf())) || !element ||
-        FAILED(element->get_CurrentProcessId(&elementProcess)) || static_cast<DWORD>(elementProcess) != process ||
-        FAILED(element->get_CurrentIsPassword(&password)) || password) {
-        return std::nullopt;
+        FAILED(element->get_CurrentProcessId(&elementProcess)) || static_cast<DWORD>(elementProcess) != process) {
+        return {};
+    }
+    const SelectedText blocked{false, {}};
+    BOOL password = TRUE;
+    if (FAILED(element->get_CurrentIsPassword(&password)) || password) {
+        return blocked;
     }
     ComPtr<IUIAutomationTextPattern> pattern;
     ComPtr<IUIAutomationTextRangeArray> ranges;
     int count = 0;
     if (FAILED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(pattern.GetAddressOf()))) ||
         !pattern || FAILED(pattern->GetSelection(ranges.GetAddressOf()))) {
-        return std::nullopt;
+        return {};
     }
-    if (!ranges || FAILED(ranges->get_Length(&count)) || count != 1) {
-        return std::nullopt;
+    if (!ranges) {
+        return {};
+    }
+    if (FAILED(ranges->get_Length(&count)) || count > 1) {
+        return blocked;
+    }
+    if (!count) {
+        return {};
     }
     ComPtr<IUIAutomationTextRange> range;
-    if (FAILED(ranges->GetElement(0, range.GetAddressOf())) || !range) {
-        return std::nullopt;
+    int span = 0;
+    if (FAILED(ranges->GetElement(0, range.GetAddressOf())) || !range ||
+        FAILED(range->CompareEndpoints(TextPatternRangeEndpoint_Start, range.Get(),
+                                       TextPatternRangeEndpoint_End, &span))) {
+        return blocked;
+    }
+    if (!span) {
+        return {};
     }
     // Refuse read-only selections before reading their text or sending keys.
     VARIANT readOnly{};
@@ -623,15 +700,15 @@ std::optional<std::wstring> ReadSelectedText(IUIAutomation& automation, const Ta
     const bool editable = SUCCEEDED(attribute) && readOnly.vt == VT_BOOL && readOnly.boolVal == VARIANT_FALSE;
     VariantClear(&readOnly);
     if (!editable) {
-        return std::nullopt;
+        return blocked;
     }
     BSTR text = nullptr;
     const HRESULT read = range->GetText(kMaxSelection + 1, &text);
-    std::optional<std::wstring> result;
+    SelectedText result{false, {}};
     BOOL focused = FALSE;
-    if (SUCCEEDED(read) && SysStringLen(text) <= kMaxSelection &&
+    if (SUCCEEDED(read) && text && SysStringLen(text) <= kMaxSelection &&
         SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) && focused) {
-        result.emplace(text ? text : L"", SysStringLen(text));
+        result.text.assign(text, SysStringLen(text));
     }
     SysFreeString(text);
     return result;
@@ -645,7 +722,7 @@ struct SelectionCheck {
     DWORD owner = 0;
     std::mutex mutex;
     Target original;
-    std::optional<std::wstring> text;
+    SelectedText selection;
     bool busy = false;
     bool cancelled = false;
     unsigned revision = 0;
@@ -672,10 +749,10 @@ struct SelectionCheck {
                     std::lock_guard lock(self.mutex);
                     original = self.original;
                 }
-                auto text = automation ? ReadSelectedText(*automation.Get(), original) : std::nullopt;
+                auto selection = automation ? ReadSelectedText(*automation.Get(), original) : SelectedText{};
                 {
                     std::lock_guard lock(self.mutex);
-                    self.text = std::move(text);
+                    self.selection = std::move(selection);
                 }
                 PostThreadMessageW(self.owner, kSelectionReady, 0, 0);
             }
@@ -705,7 +782,7 @@ struct SelectionCheck {
             event = nullptr;
         }
         busy = false;
-        text.reset();
+        selection = {};
     }
 
     void Request(const Target& current) {
@@ -720,138 +797,75 @@ struct SelectionCheck {
 };
 
 SelectionCheck selectionCheck;
-Target pendingTab;
-UINT_PTR tabTimer;
-DWORD firstTabTime;
-bool swallowTabUp;
-bool doubleTabDown;
-bool nativeTabDown;
 
-void SendTabs(const Target& original, unsigned count) {
-    if (!(CurrentTarget() == original) || TabModifiersDown()) {
-        return;
+bool NativeEditHasEmptySelection(HWND editor) {
+    if (!IsEditClass(WindowClass(editor))) {
+        return false;
     }
-    INPUT input[4]{};
-    for (unsigned i = 0; i < count * 2; ++i) {
-        input[i].type = INPUT_KEYBOARD;
-        input[i].ki = {VK_TAB, 0, i % 2 ? KEYEVENTF_KEYUP : 0U, 0, kOwnInput};
-    }
-    SendInput(count * 2, input, sizeof(INPUT));
+    DWORD_PTR range = 0;
+    return SendMessageTimeoutW(editor, EM_GETSEL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 20, &range) &&
+           static_cast<DWORD>(range) != MAXDWORD && LOWORD(range) == HIWORD(range);
 }
 
-void FinishPendingTab(bool send) {
-    if (tabTimer) {
-        KillTimer(nullptr, tabTimer);
-        tabTimer = 0;
-        if (send) {
-            word.Clear();
-            SendTabs(pendingTab, 1);
-        }
+bool ReplaceRichEditSelection(HWND editor, const std::wstring& text) {
+    if (!IsWindowUnicode(editor) || !WindowClass(editor).starts_with(L"richedit") ||
+        (GetWindowLongPtrW(editor, GWL_STYLE) & (ES_READONLY | ES_PASSWORD))) {
+        return false;
     }
+    DWORD_PTR ignored = 0;
+    return SendMessageTimeoutW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.c_str()),
+                               SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &ignored) != 0;
 }
 
 void FinishSelection() {
-    std::optional<std::wstring> text;
+    SelectedText selection;
     {
         std::lock_guard lock(selectionCheck.mutex);
-        text.swap(selectionCheck.text);
+        std::swap(selection, selectionCheck.selection);
     }
     selectionCheck.busy = false;
     const auto original = selectionCheck.original;
-    if (selectionCheck.cancelled || !SwitcherEnabled() || TabModifiersDown() ||
+    if (selectionCheck.cancelled || !SwitcherEnabled() || CorrectionModifiersDown() ||
         selectionCheck.revision != switcherRevision.load(std::memory_order_acquire) ||
         GetTickCount64() - selectionCheck.started > 1000 || !(CurrentTarget() == original)) {
         return;
     }
-    if (text && text->empty() && Replace(false)) {
+    if (selection.canCorrectWord) {
+        if (IdentifyLayout(original.hkl) != Layout::Other) {
+            Replace(false);
+        }
         return;
     }
     word.Clear();
-    if (!text) {
-        return;
-    }
-    if (text->empty()) {
-        SendTabs(original, 2);
-        return;
-    }
-    const auto replacement = ConvertSelection(*text, OtherLayout(Layout::Russian), russianHkl);
+    const auto replacement = ConvertSelection(selection.text, OtherLayout(Layout::Russian), russianHkl);
     if (!replacement || PasswordEdit(original.focus)) {
         return;
     }
-    const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
-    auto input = ReplacementKeys({}, replacement->layout, caps, false, replacement->text);
-    const bool changeLayout = original.hkl != replacement->layout;
-    if (input.empty() || (changeLayout && !RequestLayout(original, replacement->layout))) {
+    auto input = replacement->layout ? ReplacementKeys({}, replacement->layout, capsOn, false, replacement->text)
+                                     : std::vector<INPUT>{};
+    // Rich Edit can replace a multiline selection in one undoable operation.
+    const bool richEdit = input.empty() && WindowClass(original.focus).starts_with(L"richedit");
+    const bool changeLayout = replacement->layout && original.hkl != replacement->layout;
+    if ((!richEdit && input.empty()) || (changeLayout && !RequestLayout(original, replacement->layout))) {
         return;
     }
     Target changed = original;
-    changed.hkl = replacement->layout;
-    if (CurrentTarget() == changed && !PasswordEdit(changed.focus)) {
-        if (SwitcherEnabled() && selectionCheck.revision == switcherRevision.load(std::memory_order_acquire) &&
-            SendInput(static_cast<UINT>(input.size()), input.data(), sizeof(INPUT))) {
-            target = changed;
-        } else if (changeLayout) {
-            RequestLayout(changed, original.hkl);
-        }
+    if (changeLayout) {
+        changed.hkl = replacement->layout;
     }
-}
-
-bool HandleSelectionTab(const KBDLLHOOKSTRUCT& key, bool down) {
-    if (key.vkCode != VK_TAB) {
-        if (down) {
-            // Don't inject a delayed Tab while a new shortcut modifier is pressing.
-            const UINT vk = key.vkCode;
-            FinishPendingTab(vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU &&
-                             !(vk >= VK_LSHIFT && vk <= VK_RMENU) && vk != VK_LWIN && vk != VK_RWIN);
-            selectionCheck.cancelled = true;
-        }
-        return false;
+    if (!(CurrentTarget() == changed) || PasswordEdit(changed.focus)) {
+        return;
     }
-    if (!down) {
-        doubleTabDown = false;
-        nativeTabDown = false;
-        return std::exchange(swallowTabUp, false);
+    bool replaced = false;
+    if (SwitcherEnabled() && selectionCheck.revision == switcherRevision.load(std::memory_order_acquire)) {
+        replaced = richEdit ? ReplaceRichEditSelection(changed.focus, replacement->text)
+                            : SendInput(static_cast<UINT>(input.size()), input.data(), sizeof(INPUT)) != 0;
     }
-    if (nativeTabDown) {
-        return false;
+    if (replaced) {
+        target = changed;
+    } else if (changeLayout) {
+        RequestLayout(changed, original.hkl);
     }
-    if (swallowTabUp) {
-        if (doubleTabDown) {
-            return true;
-        }
-        // The key is held. Replay the first press and let normal repeat through.
-        FinishPendingTab(true);
-        swallowTabUp = false;
-        nativeTabDown = true;
-        return false;
-    }
-    if (!doubleTabSelection || !selectionCheck.worker || selectionCheck.busy ||
-        !SwitcherEnabled() || TabModifiersDown() || !UpdateTarget()) {
-        FinishPendingTab(true);
-        selectionCheck.cancelled = true;
-        nativeTabDown = true;
-        return false;
-    }
-    if (tabTimer && target == pendingTab && key.time - firstTabTime <= kDoublePressMs) {
-        FinishPendingTab(false);
-        firstCapsPress = false;
-        correctOnCapsRelease = false;
-        selectionCheck.Request(target);
-        swallowTabUp = doubleTabDown = true;
-        return true;
-    }
-    FinishPendingTab(true);
-    tabTimer = SetTimer(nullptr, 0, kDoublePressMs, nullptr);
-    if (!tabTimer) {
-        nativeTabDown = true;
-        return false;
-    }
-    pendingTab = target;
-    firstTabTime = key.time;
-    swallowTabUp = true;
-    firstCapsPress = false;
-    correctOnCapsRelease = false;
-    return true;
 }
 
 bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
@@ -882,8 +896,8 @@ bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
             capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
         }
     }
-    if (HandleSelectionTab(key, down)) {
-        return true;
+    if (down) {
+        selectionCheck.cancelled = true;
     }
     if (!active) {
         // Запоминаем только границу слова, без символов, набранных на паузе.
@@ -901,9 +915,14 @@ bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
             if (correctOnCapsRelease) {
                 correctOnCapsRelease = false;
                 // Второй Caps Lock уже восстановил состояние до отправки букв.
-                if (UpdateTarget() && !IsDown(VK_SHIFT) && !IsDown(VK_CONTROL) &&
-                    !IsDown(VK_MENU) && !IsDown(VK_LWIN) && !IsDown(VK_RWIN)) {
-                    Replace(false);
+                if (CurrentTarget() == target && !CorrectionModifiersDown()) {
+                    if (capsLockSelection && selectionCheck.worker && !NativeEditHasEmptySelection(target.focus)) {
+                        if (!selectionCheck.busy) {
+                            selectionCheck.Request(target);
+                        }
+                    } else if (IdentifyLayout(target.hkl) != Layout::Other) {
+                        Replace(false);
+                    }
                 }
             }
             return false;
@@ -913,7 +932,7 @@ bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
         }
         capsDown = true;
         capsOn = !capsOn;
-        if (UpdateTarget()) {
+        if (UpdateTarget(capsLockSelection)) {
             if (firstCapsPress && key.time - firstCapsTime <= kDoublePressMs) {
                 firstCapsPress = false;
                 correctOnCapsRelease = true;
@@ -997,7 +1016,6 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM message, LPARAM data) {
 LRESULT CALLBACK MouseProc(int code, WPARAM message, LPARAM data) {
     if (code == HC_ACTION && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
                               message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN)) {
-        FinishPendingTab(true);
         selectionCheck.cancelled = true;
         word.Clear();
         firstCapsPress = false;
@@ -1019,15 +1037,11 @@ DWORD WINAPI RunSwitcher(void*) {
     if (keyboardHook && mouseHook) {
         MSG msg;
         PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
-        if (doubleTabSelection) {
+        if (capsLockSelection) {
             selectionCheck.Start();
         }
         while (MsgWaitForMultipleObjects(1, &stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_TIMER && !msg.hwnd && msg.wParam == tabTimer) {
-                    FinishPendingTab(true);
-                    continue;
-                }
                 if (msg.message == kSelectionReady && !msg.hwnd) {
                     FinishSelection();
                     continue;
@@ -1046,8 +1060,6 @@ DWORD WINAPI RunSwitcher(void*) {
     if (keyboardHook) {
         UnhookWindowsHookEx(keyboardHook);
     }
-    FinishPendingTab(false);
-    swallowTabUp = doubleTabDown = nativeTabDown = false;
     selectionCheck.Stop();
     return 0;
 }
@@ -1094,7 +1106,7 @@ BOOL WhTool_ModInit() {
     AddWords(latinWords, ReadTextSetting(L"customFrenchWords"), kCustomWordSeparators);
     AddWords(russianWords, ReadTextSetting(L"customRussianWords"), kCustomWordSeparators);
     autoCorrect = Wh_GetIntSetting(L"autoCorrect") != 0;
-    doubleTabSelection = Wh_GetIntSetting(L"doubleTabSelection") != 0;
+    capsLockSelection = Wh_GetIntSetting(L"capsLockSelection") != 0;
     excludedApps = ReadWords(ReadTextSetting(L"excludedApps"));
     RestoreSwitcherDeadline();
     ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
