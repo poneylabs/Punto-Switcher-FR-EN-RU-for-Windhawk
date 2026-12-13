@@ -2,10 +2,10 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.5
+// @version         0.1.6
 // @include         windhawk-mod.exe
 // @architecture    x86-64
-// @compilerOptions -luser32
+// @compilerOptions -luser32 -lwinhttp -lshell32 -lole32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -28,6 +28,10 @@ Windows (FR или ENG), если он уже использовался. Одн
 Исправление обрабатывается локально. Мод не пишет историю ввода и не использует
 буфер обмена. Закройте версию AutoHotkey перед включением мода.
 
+Проверку новых релизов этого мода на GitHub можно отключить в настройках.
+При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
+соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
+
 Частотные списки основаны на [wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/)
 от Robyn Speer (Copyright 2022). Данные отфильтрованы и объединены для мода
 под лицензией [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
@@ -39,6 +43,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 /*
 - autoCorrect: true
   $name: Автозамена по пробелу
+- checkUpdates: true
+  $name: Проверять обновления на GitHub
+  $description: Предлагать установку новых релизов FR-RU Switcher. Набранный текст не отправляется.
 - customFrenchWords: ""
   $name: Свои французские и английские слова
   $description: Введите слова через пробел или запятую (например, résidence workflow).
@@ -52,14 +59,21 @@ Windows (FR или ENG), если он уже использовался. Одн
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <winhttp.h>
 #include <windhawk_tool_mod.h>
 
 #include <algorithm>
+#include <array>
 #include <cwchar>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -144,6 +158,10 @@ bool capsDown, capsOn, firstCapsPress, correctOnCapsRelease;
 DWORD firstCapsTime;
 HHOOK keyboardHook, mouseHook;
 HANDLE worker, ready, stop;
+HANDLE updateWorker;
+DWORD updateThreadId;
+
+DWORD WINAPI RunUpdateChecker(void*);
 
 std::wstring Lower(std::wstring text) {
     if (!text.empty()) {
@@ -586,11 +604,24 @@ DWORD WINAPI RunSwitcher(void*) {
 }  // namespace
 
 void WhTool_ModUninit() {
-    if (worker) {
+    if (stop) {
         SetEvent(stop);
+    }
+    if (worker) {
         WaitForSingleObject(worker, INFINITE);
         CloseHandle(worker);
         worker = nullptr;
+    }
+    if (updateWorker) {
+        // Закрыть диалог обновления, если мод выключен или настройки сохранены.
+        while (WaitForSingleObject(updateWorker, 100) == WAIT_TIMEOUT) {
+            EnumThreadWindows(updateThreadId, [](HWND window, LPARAM) -> BOOL {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                return TRUE;
+            }, 0);
+        }
+        CloseHandle(updateWorker);
+        updateWorker = nullptr;
     }
     if (ready) {
         CloseHandle(ready);
@@ -622,12 +653,318 @@ BOOL WhTool_ModInit() {
         Wh_Log(L"Could not initialize FR-RU Switcher layouts or input hooks");
         return FALSE;
     }
+    if (Wh_GetIntSetting(L"checkUpdates")) {
+        updateWorker = CreateThread(nullptr, 0, RunUpdateChecker, nullptr, 0, &updateThreadId);
+    }
     return TRUE;
 }
 
 void WhTool_ModSettingsChanged(BOOL* reload) {
     *reload = TRUE;
 }
+
+namespace {
+
+constexpr std::wstring_view kUpdateRepo = L"/poneylabs/Punto-Switcher-FR-EN-RU-for-Windhawk/releases/";
+constexpr std::wstring_view kUpdateAsset = L"/fr-ru-switcher.wh.cpp";
+constexpr DWORD kCheckInterval = 24 * 60 * 60 * 1000;
+constexpr size_t kMaxUpdateBytes = 2 * 1024 * 1024;
+
+struct CloseInternetHandle {
+    void operator()(HINTERNET handle) const { WinHttpCloseHandle(handle); }
+};
+using InternetHandle = std::unique_ptr<void, CloseInternetHandle>;
+
+struct CloseKernelHandle {
+    void operator()(HANDLE handle) const { CloseHandle(handle); }
+};
+using KernelHandle = std::unique_ptr<void, CloseKernelHandle>;
+
+bool StoppingUpdateChecker() {
+    return WaitForSingleObject(stop, 0) == WAIT_OBJECT_0;
+}
+
+std::optional<std::array<unsigned, 3>> ParseUpdateVersion(std::wstring_view version) {
+    std::array<unsigned, 3> parts{};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto dot = version.find(L'.');
+        const auto part = version.substr(0, dot);
+        const bool last = i + 1 == parts.size();
+        if (part.empty() || part.size() > 5 || (dot == version.npos) != last ||
+            (part.size() > 1 && part.front() == L'0')) {
+            return std::nullopt;
+        }
+        for (wchar_t ch : part) {
+            if (ch < L'0' || ch > L'9') {
+                return std::nullopt;
+            }
+            parts[i] = 10 * parts[i] + (ch - L'0');
+        }
+        if (!last) {
+            version.remove_prefix(dot + 1);
+        }
+    }
+    return parts;
+}
+
+std::wstring NewerRelease(std::wstring_view location, std::wstring_view current) {
+    const auto prefix = std::wstring(L"https://github.com") + std::wstring(kUpdateRepo) + L"download/v";
+    if (!location.starts_with(prefix) || !location.ends_with(kUpdateAsset) ||
+        location.size() <= prefix.size() + kUpdateAsset.size()) {
+        return {};
+    }
+    const auto version = location.substr(prefix.size(), location.size() - prefix.size() - kUpdateAsset.size());
+    const auto latest = ParseUpdateVersion(version);
+    const auto installed = ParseUpdateVersion(current);
+    return latest && installed && *latest > *installed ? std::wstring(version) : std::wstring{};
+}
+
+InternetHandle OpenUpdateSession() {
+    InternetHandle session(WinHttpOpen(L"FR-RU Switcher/" WH_MOD_VERSION,
+                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (session) {
+        WinHttpSetTimeouts(session.get(), 4000, 4000, 4000, 4000);
+    }
+    return session;
+}
+
+InternetHandle RequestUpdateFile(HINTERNET connection, const wchar_t* verb, const std::wstring& path) {
+    InternetHandle request(WinHttpOpenRequest(connection, verb, path.c_str(), nullptr,
+                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                              WINHTTP_FLAG_SECURE));
+    DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+    if (request && WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) &&
+        WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(request.get(), nullptr)) {
+        return request;
+    }
+    return {};
+}
+
+DWORD UpdateResponseStatus(HINTERNET request) {
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    if (request) {
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+    }
+    return status;
+}
+
+std::wstring UpdateRedirect(HINTERNET request) {
+    const DWORD status = UpdateResponseStatus(request);
+    if (status != 301 && status != 302 && status != 307 && status != 308) {
+        return {};
+    }
+    wchar_t location[4096]{};
+    DWORD size = sizeof(location);
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                             location, &size, WINHTTP_NO_HEADER_INDEX)) {
+        return {};
+    }
+    return std::wstring(location, size / sizeof(wchar_t));
+}
+
+std::wstring CheckLatestRelease(std::wstring_view installed = WH_MOD_VERSION) {
+    auto session = OpenUpdateSession();
+    if (!session) {
+        return {};
+    }
+    InternetHandle connection(WinHttpConnect(session.get(), L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connection) {
+        return {};
+    }
+    const auto path = std::wstring(kUpdateRepo) + L"latest/download" + std::wstring(kUpdateAsset);
+    auto request = RequestUpdateFile(connection.get(), L"HEAD", path);
+    return NewerRelease(UpdateRedirect(request.get()), installed);
+}
+
+std::string ReadUpdateBody(HINTERNET request) {
+    if (UpdateResponseStatus(request) != 200) {
+        return {};
+    }
+    std::string source;
+    const ULONGLONG deadline = GetTickCount64() + 20000;
+    char buffer[8192];
+    while (!StoppingUpdateChecker() && GetTickCount64() < deadline) {
+        DWORD received = 0;
+        if (!WinHttpReadData(request, buffer, sizeof(buffer), &received) ||
+            received > kMaxUpdateBytes - source.size()) {
+            return {};
+        }
+        if (!received) {
+            return source;
+        }
+        source.append(buffer, received);
+    }
+    return {};
+}
+
+bool MatchesUpdateSource(std::string_view source, std::wstring_view version) {
+    if (source.starts_with("\xef\xbb\xbf")) {
+        source.remove_prefix(3);
+    }
+    const auto end = source.find("// ==/WindhawkMod==");
+    if (!source.starts_with("// ==WindhawkMod==") || end == source.npos || end > 4096 ||
+        source.find('\0') != source.npos) {
+        return false;
+    }
+    source = source.substr(0, end);
+    std::string_view id, foundVersion;
+    while (!source.empty()) {
+        const auto newline = source.find('\n');
+        auto line = source.substr(0, newline);
+        const auto last = line.find_last_not_of(" \t\r");
+        line = last == line.npos ? std::string_view{} : line.substr(0, last + 1);
+        for (const auto& [key, value] : {std::pair{"// @id", &id}, std::pair{"// @version", &foundVersion}}) {
+            if (!line.starts_with(key)) {
+                continue;
+            }
+            const auto payload = line.substr(std::char_traits<char>::length(key));
+            const auto first = payload.find_first_not_of(" \t");
+            if (first == 0 || first == payload.npos || !value->empty()) {
+                return false;
+            }
+            *value = payload.substr(first);
+        }
+        if (newline == source.npos) {
+            break;
+        }
+        source.remove_prefix(newline + 1);
+    }
+    return id == "fr-ru-switcher" && foundVersion == std::string(version.begin(), version.end());
+}
+
+std::string DownloadUpdate(const std::wstring& version) {
+    auto session = OpenUpdateSession();
+    if (!session) {
+        return {};
+    }
+    InternetHandle github(WinHttpConnect(session.get(), L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!github) {
+        return {};
+    }
+    const auto path = std::wstring(kUpdateRepo) + L"download/v" + version + std::wstring(kUpdateAsset);
+    auto request = RequestUpdateFile(github.get(), L"GET", path);
+    if (UpdateResponseStatus(request.get()) == 200) {
+        return ReadUpdateBody(request.get());
+    }
+    const auto redirect = UpdateRedirect(request.get());
+    constexpr std::wstring_view assetOrigin = L"https://release-assets.githubusercontent.com/";
+    if (!redirect.starts_with(assetOrigin) || StoppingUpdateChecker()) {
+        return {};
+    }
+    InternetHandle cdn(WinHttpConnect(session.get(), L"release-assets.githubusercontent.com",
+                                     INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!cdn) {
+        return {};
+    }
+    auto asset = RequestUpdateFile(cdn.get(), L"GET", redirect.substr(assetOrigin.size() - 1));
+    return ReadUpdateBody(asset.get());
+}
+
+void ShowUpdateError(const wchar_t* message) {
+    if (!StoppingUpdateChecker()) {
+        MessageBoxW(nullptr, message, L"FR-RU Switcher", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
+
+void InstallUpdate(const std::wstring& version) {
+    const std::string source = DownloadUpdate(version);
+    if (!MatchesUpdateSource(source, version)) {
+        ShowUpdateError(L"Не удалось скачать или проверить файл обновления на GitHub.");
+        return;
+    }
+    wchar_t hostPath[MAX_PATH]{};
+    const DWORD hostLength = GetModuleFileNameW(nullptr, hostPath, std::size(hostPath));
+    std::wstring cli(hostPath, hostLength < std::size(hostPath) ? hostLength : 0);
+    const auto part = cli.find_last_of(L"\\/");
+    if (part == cli.npos) {
+        ShowUpdateError(L"Не удалось найти папку Windhawk.");
+        return;
+    }
+    cli.replace(part + 1, cli.npos, L"windhawk-cli.exe");
+    const auto cliAttributes = GetFileAttributesW(cli.c_str());
+    if (cliAttributes == INVALID_FILE_ATTRIBUTES || (cliAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        ShowUpdateError(L"Для обновления нужен windhawk-cli.exe из установленного Windhawk.");
+        return;
+    }
+    wchar_t temp[MAX_PATH]{};
+    wchar_t uniqueName[40]{};
+    GUID guid{};
+    const DWORD tempLength = GetTempPathW(std::size(temp), temp);
+    if (!tempLength || tempLength >= std::size(temp) || FAILED(CoCreateGuid(&guid)) ||
+        !StringFromGUID2(guid, uniqueName, std::size(uniqueName))) {
+        ShowUpdateError(L"Не удалось подготовить временный файл обновления.");
+        return;
+    }
+    const auto path = std::wstring(temp) + L"fr-ru-switcher-" + uniqueName + L".wh.cpp";
+    // Удерживаем файл открытым и закрываем запись/переименование до конца сборки.
+    HANDLE rawFile = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    KernelHandle file(rawFile == INVALID_HANDLE_VALUE ? nullptr : rawFile);
+    DWORD written = 0;
+    if (!file || !WriteFile(file.get(), source.data(), static_cast<DWORD>(source.size()), &written, nullptr) ||
+        written != source.size() || !FlushFileBuffers(file.get())) {
+        ShowUpdateError(L"Не удалось сохранить файл обновления для Windhawk.");
+        return;
+    }
+    if (StoppingUpdateChecker()) {
+        return;
+    }
+    const auto parameters = L"mod install local@fr-ru-switcher --file \"" + path + L"\"";
+    SHELLEXECUTEINFOW launch{sizeof(launch)};
+    launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    launch.lpVerb = L"runas";
+    launch.lpFile = cli.c_str();
+    launch.lpParameters = parameters.c_str();
+    launch.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&launch) || !launch.hProcess) {
+        if (GetLastError() != ERROR_CANCELLED) {
+            ShowUpdateError(L"Не удалось запустить обновление через Windhawk CLI.");
+        }
+        return;
+    }
+    KernelHandle installer(launch.hProcess);
+    const HANDLE handles[] = {stop, installer.get()};
+    if (WaitForMultipleObjects(std::size(handles), handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        DWORD exitCode = 0;
+        if (!GetExitCodeProcess(installer.get(), &exitCode) || exitCode != 0) {
+            ShowUpdateError(L"Windhawk не смог собрать обновление. Можно установить файл вручную через редактор мода.");
+        }
+    }
+}
+
+DWORD WINAPI RunUpdateChecker(void*) {
+    if (WaitForSingleObject(stop, 10000) != WAIT_TIMEOUT) {
+        return 0;
+    }
+    do {
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        const auto ticks = (static_cast<ULONGLONG>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+        const int today = static_cast<int>(ticks / (24ULL * 60 * 60 * 10000000));
+        if (Wh_GetIntValue(L"lastUpdateCheckDay", -1) == today) {
+            continue;
+        }
+        Wh_SetIntValue(L"lastUpdateCheckDay", today);
+        const auto version = CheckLatestRelease();
+        if (version.empty() || StoppingUpdateChecker()) {
+            continue;
+        }
+        const auto message = L"На GitHub доступна версия " + version +
+            L". Windhawk соберёт её и сохранит пользовательские словари. Обновить сейчас?";
+        if (MessageBoxW(nullptr, message.c_str(), L"FR-RU Switcher",
+                        MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDOK &&
+            !StoppingUpdateChecker()) {
+            InstallUpdate(version);
+        }
+    } while (WaitForSingleObject(stop, kCheckInterval) == WAIT_TIMEOUT);
+    return 0;
+}
+
+}  // namespace
 
 // BEGIN GENERATED FREQUENCY WORDS
 namespace {

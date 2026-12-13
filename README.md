@@ -6,7 +6,7 @@
 
 Common short words are included. For example, `yf ` becomes `на ` and switches to Russian, while `йт ` becomes `an ` and switches back to AZERTY.
 
-A single Caps Lock press toggles capitalization. Press it twice within 300 ms to restore the previous Caps Lock state and correct the last word typed in the current field. The mod works offline and does not use the clipboard or log typing.
+A single Caps Lock press toggles capitalization. Press it twice within 300 ms to restore the previous Caps Lock state and correct the last word typed in the current field. Corrections work offline. The mod does not use the clipboard or log typing.
 
 ## Install
 
@@ -33,6 +33,10 @@ Open an administrator PowerShell in the folder containing the downloaded file an
 Open **FR-RU Switcher** settings in Windhawk to add your own French, English or Russian words, disable automatic correction, or exclude another application.
 
 ## Update an installed mod
+
+Starting with **0.1.6**, the mod checks this repository's GitHub releases in the background about once a day. If a newer version is available, it asks before downloading the file. After you confirm, Windhawk CLI compiles and installs the update in place. Windows may show an administrator prompt. Your custom dictionaries stay in **Settings**. Turn off **Проверять обновления на GitHub** in the mod settings to disable the check.
+
+Use the steps below for the first update from 0.1.5 or earlier, or whenever you want to update manually.
 
 Edit the existing **FR-RU Switcher** entry in place. Windhawk stores your dictionary lists in the mod's **Settings** tab, separately from the source code. Keeping the same mod ID, `fr-ru-switcher`, keeps the existing settings. Leave the installed entry in place throughout the update.
 

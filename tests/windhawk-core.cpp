@@ -166,6 +166,23 @@ int main() {
     lastAzertyHkl = reinterpret_cast<HKL>(0x040C0409);
     check(OtherLayout(Layout::Russian) == lastAzertyHkl, "remember the ENG AZERTY profile");
 
+    const std::wstring releaseUrl = L"https://github.com" + std::wstring(kUpdateRepo) +
+        L"download/v0.1.10" + std::wstring(kUpdateAsset);
+    check(NewerRelease(releaseUrl, L"0.1.9") == L"0.1.10" &&
+              NewerRelease(releaseUrl, L"0.1.10").empty() &&
+              NewerRelease(releaseUrl, L"0.2.0").empty(), "only offer a newer numeric version");
+    check(NewerRelease(L"https://another.example" + releaseUrl.substr(18), L"0.1.9").empty() &&
+              NewerRelease(releaseUrl + L".exe", L"0.1.9").empty() &&
+              !ParseUpdateVersion(L"0.1.10-beta") && !ParseUpdateVersion(L"0.1.10.1"),
+          "release URL and tag must match the stable project asset");
+    const std::string updateSource = "// ==WindhawkMod==\r\n// @id fr-ru-switcher\r\n"
+        "// @version 0.1.10\r\n// ==/WindhawkMod==\r\n";
+    check(MatchesUpdateSource(updateSource, L"0.1.10") &&
+              !MatchesUpdateSource(updateSource, L"0.1.11") &&
+              !MatchesUpdateSource("// ==WindhawkMod==\n// @id other-mod\n// @version 0.1.10\n"
+                                   "// ==/WindhawkMod==\n", L"0.1.10"),
+          "downloaded source must have the expected mod ID and version");
+
     if (failures == 0) {
         std::cout << "PASS: Windhawk core, Windows HKLs, case, dictionaries, exclusions\n";
     }
