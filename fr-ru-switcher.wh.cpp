@@ -2,8 +2,9 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.7
+// @version         0.1.8
 // @include         windhawk-mod.exe
+// @include         windhawk-ui.exe
 // @architecture    x86-64
 // @compilerOptions -luser32 -lwinhttp -lshell32 -lole32
 // ==/WindhawkMod==
@@ -29,8 +30,8 @@ Windows (FR или ENG), если он уже использовался. Одн
 буфер обмена. Закройте версию AutoHotkey перед включением мода.
 
 Автоматическую проверку релизов на GitHub можно отключить в настройках.
-Чтобы проверить вручную, нажмите значок FR-RU Switcher в области уведомлений
-Windows или выберите **Check for updates** в меню значка.
+Для ручной проверки нажмите **Check for updates** во вкладке **Settings** мода.
+Та же команда есть в меню значка FR-RU Switcher в области уведомлений Windows.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
 соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
 
@@ -47,7 +48,7 @@ Windows или выберите **Check for updates** в меню значка.
   $name: Автозамена по пробелу
 - checkUpdates: true
   $name: Проверять обновления автоматически
-  $description: Проверять релизы на GitHub раз в день. Для ручной проверки выберите Check for updates в меню значка FR-RU Switcher рядом с часами Windows.
+  $description: Проверять релизы на GitHub раз в день. Кнопка Check for updates на этой вкладке сразу запрашивает проверку.
 - customFrenchWords: ""
   $name: Свои французские и английские слова
   $description: Введите слова через пробел или запятую (например, résidence workflow).
@@ -64,6 +65,7 @@ Windows или выберите **Check for updates** в меню значка.
 #include <objbase.h>
 #include <shellapi.h>
 #include <winhttp.h>
+#define WH_TOOL_MOD_HYBRID
 #include <windhawk_tool_mod.h>
 
 #include <algorithm>
@@ -942,6 +944,7 @@ void InstallUpdate(const std::wstring& version) {
 }
 
 constexpr UINT kUpdateTrayMessage = WM_APP + 1;
+constexpr wchar_t kManualUpdateMessageName[] = L"poneylabs.FR-RU-Switcher.CheckForUpdates";
 
 struct UpdateTray {
     static constexpr wchar_t kWindowClass[] = L"FR-RU Switcher Update Tray";
@@ -950,6 +953,7 @@ struct UpdateTray {
     HINSTANCE module = nullptr;
     HWND window = nullptr;
     UINT taskbarCreated = 0;
+    UINT manualUpdateMessage = 0;
     bool requested = false;
     bool checking = false;
 
@@ -1018,11 +1022,18 @@ struct UpdateTray {
             tray->AddIcon();
             return 0;
         }
+        if (tray && tray->manualUpdateMessage && message == tray->manualUpdateMessage) {
+            if (!tray->checking) {
+                tray->requested = true;
+            }
+            return 0;
+        }
         return DefWindowProcW(hwnd, message, wParam, lParam);
     }
 
     explicit UpdateTray(HINSTANCE instance) : module(instance) {
         taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        manualUpdateMessage = RegisterWindowMessageW(kManualUpdateMessageName);
         WNDCLASSW cls{};
         cls.lpfnWndProc = WindowProc;
         cls.hInstance = module;
@@ -1117,7 +1128,100 @@ DWORD WINAPI RunUpdateChecker(void*) {
     return 0;
 }
 
+// Этот скрипт запускается только штатным API расширений windhawk-ui.exe.
+constexpr wchar_t kUpdateSettingsScript[] = LR"js(
+    const port = windhawkExtension;
+    const modSelector = '[data-testid="mod-details"]:is([data-mod-id="local@fr-ru-switcher"], [data-mod-id="fr-ru-switcher"])';
+    const control = document.createElement('span');
+    control.style.cssText = 'display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Check for updates';
+    button.style.cssText = 'font:inherit;color:inherit;background:transparent;border:1px solid var(--whui-border, #777);border-radius:6px;min-height:32px;padding:0 12px;cursor:pointer';
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    control.append(button, status);
+
+    let resetTimer;
+    button.addEventListener('click', () => {
+        button.disabled = true;
+        status.textContent = 'Checking…';
+        port.postMessage('check-updates');
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+            button.disabled = false;
+            status.textContent = '';
+        }, 4000);
+    });
+    port.addEventListener('message', ({data}) => {
+        status.textContent = data === 'queued' ? 'Check requested.' : 'Enable FR-RU Switcher to check.';
+    });
+
+    function syncButton() {
+        const toolbar = document.querySelector(modSelector + ' [data-testid="mod-settings-toolbar"]');
+        const save = toolbar?.querySelector('[data-testid="mod-settings-save"]');
+        if (!save?.parentElement) {
+            control.remove();
+        } else if (control.parentElement !== save.parentElement) {
+            save.parentElement.append(control);
+        }
+    }
+    const observer = new MutationObserver(syncButton);
+    observer.observe(document.body, {childList:true, subtree:true, attributes:true, attributeFilter:['data-mod-id']});
+    port.addEventListener('close', () => {
+        observer.disconnect();
+        clearTimeout(resetTimer);
+        control.remove();
+    });
+    syncButton();
+)js";
+
+using UiMessageHandler = void (*)(void*, UINT64, PCWSTR, size_t);
+using UiRegister = UINT64 (*)(PCWSTR, UiMessageHandler, void*);
+using UiPostMessage = BOOL (*)(UINT64, PCWSTR, size_t);
+using UiUnregister = void (*)(UINT64);
+UiPostMessage uiPostMessage;
+UiUnregister uiUnregister;
+UINT64 uiExtension;
+
+void OnUpdateSettingsMessage(void*, UINT64 extension, PCWSTR message, size_t size) {
+    if (std::wstring_view(message, size) != L"check-updates") {
+        return;
+    }
+    const HWND window = FindWindowW(UpdateTray::kWindowClass, nullptr);
+    const UINT command = RegisterWindowMessageW(kManualUpdateMessageName);
+    if (window) {
+        DWORD process = 0;
+        GetWindowThreadProcessId(window, &process);
+        if (process) {
+            AllowSetForegroundWindow(process);
+        }
+    }
+    const std::wstring_view answer = window && command && PostMessageW(window, command, 0, 0)
+        ? L"queued" : L"unavailable";
+    uiPostMessage(extension, answer.data(), answer.size());
+}
+
 }  // namespace
+
+BOOL Wh_ModInit() {
+    const HMODULE host = GetModuleHandleW(nullptr);
+    const auto registerExtension = reinterpret_cast<UiRegister>(GetProcAddress(host, "WhUiExtensionRegister"));
+    uiPostMessage = reinterpret_cast<UiPostMessage>(GetProcAddress(host, "WhUiExtensionPostMessage"));
+    uiUnregister = reinterpret_cast<UiUnregister>(GetProcAddress(host, "WhUiExtensionUnregister"));
+    if (!registerExtension || !uiPostMessage || !uiUnregister) {
+        return FALSE;
+    }
+    uiExtension = registerExtension(kUpdateSettingsScript, OnUpdateSettingsMessage, nullptr);
+    return uiExtension != 0;
+}
+
+void Wh_ModUninit() {
+    if (uiExtension) {
+        uiUnregister(uiExtension);
+        uiExtension = 0;
+    }
+}
 
 // BEGIN GENERATED FREQUENCY WORDS
 namespace {
