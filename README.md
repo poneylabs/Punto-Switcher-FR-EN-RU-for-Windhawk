@@ -12,8 +12,10 @@ A single Caps Lock press toggles capitalization. Press it twice within 300 ms to
 
 Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. If the legacy AutoHotkey switcher is running, close it before enabling this mod.
 
+Already installed? See [Update an installed mod](#update-an-installed-mod).
+
 1. Download `fr-ru-switcher.wh.cpp` using the link at the top. Open it in Notepad and copy the entire file.
-2. In Windhawk, click **Create a new mod**. If prompted, install the development tools first. To update an existing copy, open **FR-RU Switcher** in Windhawk and edit that mod instead.
+2. In Windhawk, click **Create a new mod**. If prompted, install the development tools first.
 3. Replace all the code in the Windhawk editor with the contents of the downloaded file.
 4. Click **Compile mod**. After compilation succeeds, select **Exit editing mode** and make sure **FR-RU Switcher** is enabled.
 
@@ -29,6 +31,16 @@ Open an administrator PowerShell in the folder containing the downloaded file an
 </details>
 
 Open **FR-RU Switcher** settings in Windhawk to add your own French, English or Russian words, disable automatic correction, or exclude another application.
+
+## Update an installed mod
+
+Edit the existing **FR-RU Switcher** entry in place. Windhawk stores your dictionary lists in the mod's **Settings** tab, separately from the source code. Keeping the same mod ID, `fr-ru-switcher`, keeps the existing settings. Leave the installed entry in place throughout the update.
+
+1. Download the latest `fr-ru-switcher.wh.cpp` using the link above. Open it in Notepad and copy the entire file.
+2. In Windhawk, find the installed **FR-RU Switcher** and click **Edit**.
+3. Replace the code in the editor with the downloaded source. Keep its `@id` line as `fr-ru-switcher`.
+4. Click **Compile mod**. After compilation succeeds, select **Exit editing mode**.
+5. In **FR-RU Switcher → Settings**, confirm that your custom French and English words and your custom Russian words are still there.
 
 Try `ghbdtn` → `привет`, `cgfcb;j` → `спасибо`, `ищтощгк` → `bonjour`, and `руддщ` → `hello` with a space after each word. [Windows test results and dictionary regeneration notes](CHECKS.md).
 
