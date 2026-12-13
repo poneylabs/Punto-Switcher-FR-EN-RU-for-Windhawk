@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.13
+// @version         0.1.14
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
@@ -42,8 +42,8 @@ Windows UI Automation. В Блокноте Windows 11 можно выделит�
 отключения клавиши работают как обычно, а проверка обновлений доступна.
 У активного окна с поддерживаемой раскладкой надпись AЯ на значке сменяется
 крупными буквами AZ или РУ.
-На паузе значок показывает символ паузы, а если хватает места — оставшиеся
-минуты. При наведении виден обратный отсчёт. При отключении значок красный.
+На паузе значок жёлтый, а оставшееся время видно при наведении.
+При отключении значок красный.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
 соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
 
@@ -1408,7 +1408,7 @@ constexpr UINT kUpdateTrayMessage = WM_APP + 1;
 constexpr wchar_t kManualUpdateMessageName[] = L"poneylabs.FR-RU-Switcher.CheckForUpdates";
 
 HICON CreateSwitcherIcon(int size, SwitcherState state = SwitcherState::Enabled,
-                         unsigned pauseMinutes = 0, Layout layout = Layout::Other);
+                         Layout layout = Layout::Other);
 
 struct UpdateTray {
     static constexpr wchar_t kWindowClass[] = L"FR-RU Switcher Update Tray";
@@ -1424,7 +1424,6 @@ struct UpdateTray {
     SwitcherState iconState = SwitcherState::Enabled;
     Layout iconLayout = Layout::Other;
     int iconSize = 0;
-    unsigned iconMinutes = 0;
     std::wstring iconTooltip;
     UINT taskbarCreated = 0;
     UINT manualUpdateMessage = 0;
@@ -1436,12 +1435,10 @@ struct UpdateTray {
         const auto now = SystemTimeTicks();
         const auto state = SwitcherStateAt(deadline, now);
         const int size = GetSystemMetrics(SM_CXSMICON);
-        unsigned minutes = 0;
         Layout layout = Layout::Other;
         std::wstring tip = L"FR-RU Switcher";
         if (state == SwitcherState::Paused) {
             const auto seconds = (deadline - now + 9999999) / 10000000;
-            minutes = static_cast<unsigned>(std::min<ULONGLONG>((seconds + 59) / 60, 99));
             tip += L" — paused (" + std::to_wstring(seconds / 60) +
                 (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60) + L" left)";
         } else if (state == SwitcherState::Disabled) {
@@ -1461,16 +1458,14 @@ struct UpdateTray {
                 tip += L" — РУ (ЙЦУКЕН)";
             }
         }
-        if (!customIcon || state != iconState || size != iconSize ||
-            minutes != iconMinutes || layout != iconLayout) {
-            if (const HICON replacement = CreateSwitcherIcon(size, state, minutes, layout)) {
+        if (!customIcon || state != iconState || size != iconSize || layout != iconLayout) {
+            if (const HICON replacement = CreateSwitcherIcon(size, state, layout)) {
                 if (customIcon) {
                     DestroyIcon(customIcon);
                 }
                 customIcon = replacement;
                 iconState = state;
                 iconSize = size;
-                iconMinutes = minutes;
                 iconLayout = layout;
                 icon.uFlags |= NIF_ICON;
             }
@@ -1935,8 +1930,6 @@ HICON LoadBaseSwitcherIcon(int size) {
     return CreateIconFromResourceEx(iconPng, sizeof(iconPng), TRUE, 0x00030000, size, size, LR_DEFAULTCOLOR);
 }
 
-using BadgeGlyph = std::array<unsigned, 5>;
-
 bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout) {
     ULONG_PTR token = 0;
     Gdiplus::GdiplusStartupInput config;
@@ -2000,56 +1993,21 @@ bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout) {
     return drawn == Gdiplus::Ok;
 }
 
-void PaintPauseBadge(DWORD* pixels, int size, unsigned minutes) {
-    constexpr BadgeGlyph digits[] = {
-        {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7},
-        {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 2, 2, 2},
-        {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
-    };
-    constexpr BadgeGlyph pause{5, 5, 5, 5, 5};
-    std::array<BadgeGlyph, 3> glyphs{};
-    size_t count = 0;
-    glyphs[count++] = pause;
-    minutes = std::min(minutes, 99U);
-    if (minutes >= 10) {
-        glyphs[count++] = digits[minutes / 10];
-    }
-    if (minutes > 0) {
-        glyphs[count++] = digits[minutes % 10];
-    }
-    const int scale = std::max(1, size / 24);
-    const int columns = 1 + 4 * static_cast<int>(count);
-    const int left = size - columns * scale - 1;
-    const int top = size - 7 * scale - 1;
-    if (left < 0 || top < 0) {
-        return;
-    }
-    const auto block = [&](int x, int y, DWORD color) {
-        for (int dy = 0; dy < scale; ++dy) {
-            for (int dx = 0; dx < scale; ++dx) {
-                pixels[(top + y * scale + dy) * size + left + x * scale + dx] = color;
-            }
-        }
-    };
-    for (int y = 0; y < 7; ++y) {
-        for (int x = 0; x < columns; ++x) {
-            if ((y != 0 && y != 6) || (x != 0 && x != columns - 1)) {
-                block(x, y, 0xff172c46);
-            }
-        }
-    }
-    for (size_t i = 0; i < count; ++i) {
-        for (int y = 0; y < 5; ++y) {
-            for (int x = 0; x < 3; ++x) {
-                if (glyphs[i][y] & (4 >> x)) {
-                    block(1 + static_cast<int>(i) * 4 + x, y + 1, 0xffffffff);
-                }
-            }
-        }
+void PaintPausedIcon(DWORD* pixels, int size) {
+    // The red channel is near zero in the blue artwork and near alpha in the white letters.
+    // Use it as coverage to preserve the original antialiasing and transparency.
+    for (int i = 0; i < size * size; ++i) {
+        const DWORD alpha = pixels[i] >> 24;
+        const DWORD ink = std::min((pixels[i] >> 16) & 0xff, alpha);
+        const auto channel = [alpha, ink](DWORD yellow, DWORD dark) {
+            return (yellow * (alpha - ink) + dark * ink + 127) / 255;
+        };
+        pixels[i] = (alpha << 24) | (channel(255, 24) << 16) |
+                    (channel(203, 36) << 8) | channel(33, 61);
     }
 }
 
-HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, Layout layout) {
+HICON CreateSwitcherIcon(int size, SwitcherState state, Layout layout) {
     HICON base = LoadBaseSwitcherIcon(size);
     if (!base || (state == SwitcherState::Enabled && layout == Layout::Other) || size <= 0) {
         return base;
@@ -2077,7 +2035,7 @@ HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, L
             if (state == SwitcherState::Enabled) {
                 painted = PaintLayoutIcon(pixels, size, layout);
             } else if (state == SwitcherState::Paused) {
-                PaintPauseBadge(pixels, size, pauseMinutes);
+                PaintPausedIcon(pixels, size);
             } else {
                 for (int i = 0; i < size * size; ++i) {
                     const DWORD pixel = pixels[i];

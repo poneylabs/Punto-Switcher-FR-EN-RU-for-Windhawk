@@ -60,9 +60,8 @@ std::wstring ReplayReplacement(const std::vector<INPUT>& input, std::wstring tex
     return shifted ? L"<Shift still held>" : text;
 }
 
-std::vector<DWORD> TrayPixels(int size, SwitcherState state, unsigned minutes = 0,
-                            Layout layout = Layout::Other) {
-    HICON icon = CreateSwitcherIcon(size, state, minutes, layout);
+std::vector<DWORD> TrayPixels(int size, SwitcherState state, Layout layout = Layout::Other) {
+    HICON icon = CreateSwitcherIcon(size, state, layout);
     if (!icon) {
         return {};
     }
@@ -309,18 +308,22 @@ int main() {
               ((disabledIcon[background] >> 16) & 0xff) > (disabledIcon[background] & 0xff) &&
               (disabledIcon.front() & 0xff000000) == (enabledIcon.front() & 0xff000000),
           "disabled icon is red and retains its transparent corners");
-    const auto pausedTen = TrayPixels(32, SwitcherState::Paused, 10);
-    const auto pausedNine = TrayPixels(32, SwitcherState::Paused, 9);
-    const auto pausedSmall = TrayPixels(16, SwitcherState::Paused, 10);
-    check(!pausedTen.empty() && !pausedNine.empty() && pausedTen != pausedNine && pausedTen != enabledIcon,
-          "large pause badge displays the remaining minute count");
-    check(!pausedSmall.empty() && pausedSmall != TrayPixels(16, SwitcherState::Enabled) &&
-              pausedSmall != TrayPixels(16, SwitcherState::Paused, 9),
-          "16 px tray icon displays the pause mark and the remaining minutes");
     for (const int size : {16, 32, 128}) {
         const auto baseIcon = TrayPixels(size, SwitcherState::Enabled);
-        const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Azerty);
-        const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Russian);
+        const auto pausedIcon = TrayPixels(size, SwitcherState::Paused);
+        const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, Layout::Azerty);
+        const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, Layout::Russian);
+        const bool sameOutline = pausedIcon.size() == size * size && pausedIcon.size() == baseIcon.size() &&
+            std::equal(pausedIcon.begin(), pausedIcon.end(), baseIcon.begin(), [](DWORD paused, DWORD base) {
+                return (paused >> 24) == (base >> 24);
+            });
+        const DWORD pauseBackground = sameOutline ? pausedIcon[(size / 6) * size + size / 2] : 0;
+        const bool darkLetters = std::any_of(pausedIcon.begin(), pausedIcon.end(), [](DWORD pixel) {
+            return (pixel >> 24) >= 230 && ((pixel >> 16) & 0xff) < 60 && ((pixel >> 8) & 0xff) < 80;
+        });
+        check(sameOutline && ((pauseBackground >> 16) & 0xff) > 225 &&
+                  ((pauseBackground >> 8) & 0xff) > 170 && (pauseBackground & 0xff) < 65 && darkLetters,
+              "paused icon is yellow with dark lettering and retains its silhouette");
         check(azertyIcon != russianIcon, "layout icons have distinct letterforms");
         for (const auto* icon : {&azertyIcon, &russianIcon}) {
             const bool dimensions = icon->size() == size * size && baseIcon.size() == icon->size();
@@ -348,11 +351,11 @@ int main() {
                       whiteInk && smoothEdges && inkCentered,
                   "rounded layout letters are antialiased inside a matching silhouette");
         }
-        check(TrayPixels(size, SwitcherState::Paused, 5, Layout::Russian) ==
-                  TrayPixels(size, SwitcherState::Paused, 5, Layout::Azerty) &&
-                  TrayPixels(size, SwitcherState::Disabled, 0, Layout::Russian) ==
-                  TrayPixels(size, SwitcherState::Disabled, 0, Layout::Azerty),
-              "pause and disabled appearance take priority over the layout badges");
+        check(TrayPixels(size, SwitcherState::Paused, Layout::Russian) == pausedIcon &&
+                  TrayPixels(size, SwitcherState::Paused, Layout::Azerty) == pausedIcon &&
+                  TrayPixels(size, SwitcherState::Disabled, Layout::Russian) ==
+                  TrayPixels(size, SwitcherState::Disabled, Layout::Azerty),
+              "pause and disabled appearance take priority over the layout letters");
     }
 
     if (failures == 0) {
