@@ -1,5 +1,7 @@
 # Punto-Switcher-FR-EN-RU-for-Windhawk
 
+**[Download the Windhawk mod (.wh.cpp)](https://github.com/poneylabs/Punto-Switcher-FR-EN-RU-for-Windhawk/releases/latest/download/fr-ru-switcher.wh.cpp)**
+
 **FR-RU Switcher** is a local Windhawk mod for French and English on classic AZERTY and Russian on ЙЦУКЕН. When you press Space after a recognized word typed in the wrong layout, the mod corrects the word and switches the input layout. French and English share one dictionary, so typing in either language on AZERTY leaves recognized words alone.
 
 Common short words are included. For example, `yf ` becomes `на ` and switches to Russian, while `йт ` becomes `an ` and switches back to AZERTY.
@@ -8,7 +10,7 @@ A single Caps Lock press toggles capitalization. Press it twice within 300 ms to
 
 ## Install
 
-Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. Open an administrator PowerShell in this repository and run:
+Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. Download the mod file above, open an administrator PowerShell in the folder containing it, and run:
 
 ```powershell
 & 'C:\Program Files\Windhawk\windhawk-cli.exe' mod install --file (Resolve-Path '.\fr-ru-switcher.wh.cpp').Path
