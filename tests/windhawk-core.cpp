@@ -272,31 +272,36 @@ int main() {
     check(!pausedSmall.empty() && pausedSmall != TrayPixels(16, SwitcherState::Enabled) &&
               pausedSmall != TrayPixels(16, SwitcherState::Paused, 9),
           "16 px tray icon displays the pause mark and the remaining minutes");
-    for (const int size : {16, 32}) {
+    for (const int size : {16, 32, 128}) {
         const auto baseIcon = TrayPixels(size, SwitcherState::Enabled);
         const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Azerty);
         const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Russian);
         check(azertyIcon != russianIcon, "layout icons have distinct letterforms");
         for (const auto* icon : {&azertyIcon, &russianIcon}) {
-            const int height = size * 9 / 16;
-            const int top = (size - height) / 2;
-            bool matches = icon->size() == size * size && baseIcon.size() == icon->size();
-            for (int y = 0; matches && y < size; ++y) {
-                bool white = false;
-                for (int x = 0; matches && x < size; ++x) {
+            const bool dimensions = icon->size() == size * size && baseIcon.size() == icon->size();
+            int silhouetteDifferences = 0;
+            bool whiteInk = false;
+            bool smoothEdges = false;
+            bool inkCentered = true;
+            for (int y = 0; dimensions && y < size; ++y) {
+                for (int x = 0; x < size; ++x) {
                     const DWORD pixel = (*icon)[y * size + x];
                     const DWORD alpha = pixel >> 24;
-                    const DWORD color = pixel & 0x00ffffff;
-                    const DWORD blue = ((alpha * 8 / 255) << 16) |
-                                       ((alpha * 120 / 255) << 8) | (alpha * 237 / 255);
-                    const bool letter = alpha != 0 && color == alpha * 0x00010101;
-                    matches = alpha == baseIcon[y * size + x] >> 24 &&
-                              (letter || color == blue);
-                    white |= letter;
+                    const DWORD baseAlpha = baseIcon[y * size + x] >> 24;
+                    silhouetteDifferences += (alpha >= 128) != (baseAlpha >= 128);
+                    if (alpha >= 230) {
+                        const DWORD red = (pixel >> 16) & 0xff;
+                        whiteInk |= red * 100 >= 85 * alpha;
+                        smoothEdges |= red * 100 > 15 * alpha && red * 100 < 80 * alpha;
+                        if (red * 100 > 15 * alpha) {
+                            inkCentered &= y >= size / 4 && y < size * 3 / 4;
+                        }
+                    }
                 }
-                matches = matches && white == (y >= top && y < top + height);
             }
-            check(matches, "centered layout letters replace the artwork and retain its silhouette");
+            check(dimensions && (icon->front() >> 24) == 0 && silhouetteDifferences < size * size / 8 &&
+                      whiteInk && smoothEdges && inkCentered,
+                  "rounded layout letters are antialiased inside a matching silhouette");
         }
         check(TrayPixels(size, SwitcherState::Paused, 5, Layout::Russian) ==
                   TrayPixels(size, SwitcherState::Paused, 5, Layout::Azerty) &&

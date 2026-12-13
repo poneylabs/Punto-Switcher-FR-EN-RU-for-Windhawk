@@ -2,11 +2,11 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.11
+// @version         0.1.12
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
-// @compilerOptions -luser32 -lwinhttp -lshell32 -lole32 -loleaut32 -lgdi32
+// @compilerOptions -luser32 -lwinhttp -lshell32 -lole32 -loleaut32 -lgdi32 -lgdiplus
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -75,6 +75,7 @@ Windows (FR или ENG), если он уже использовался. Одн
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <gdiplus.h>
 #include <objbase.h>
 #include <shellapi.h>
 #include <uiautomationclient.h>
@@ -1924,35 +1925,67 @@ HICON LoadBaseSwitcherIcon(int size) {
 
 using BadgeGlyph = std::array<unsigned, 5>;
 
-void PaintLayoutIcon(DWORD* pixels, int size, Layout layout) {
-    // Two 6×9 letters with one column between them, drawn at native tray resolution.
-    constexpr unsigned a[] = {12, 30, 30, 51, 51, 63, 51, 51, 51};
-    constexpr unsigned z[] = {63, 63, 6, 12, 12, 24, 48, 63, 63};
-    constexpr unsigned er[] = {62, 51, 51, 51, 62, 48, 48, 48, 48};
-    constexpr unsigned u[] = {51, 51, 27, 30, 14, 6, 12, 56, 48};
-    const auto& first = layout == Layout::Azerty ? a : er;
-    const auto& second = layout == Layout::Azerty ? z : u;
-    const int width = size * 13 / 16;
-    const int height = size * 9 / 16;
-    const int left = (size - width) / 2;
-    const int top = (size - height) / 2;
+bool PaintLayoutIcon(DWORD* pixels, int size, Layout layout) {
+    ULONG_PTR token = 0;
+    Gdiplus::GdiplusStartupInput config;
+    if (Gdiplus::GdiplusStartup(&token, &config, nullptr) != Gdiplus::Ok) {
+        return false;
+    }
+    Gdiplus::Status drawn;
+    {
+        Gdiplus::Bitmap bitmap(size, size, size * sizeof(DWORD), PixelFormat32bppPARGB,
+                               reinterpret_cast<BYTE*>(pixels));
+        Gdiplus::Graphics graphics(&bitmap);
+        graphics.Clear(Gdiplus::Color::Transparent);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.ScaleTransform(size / 128.0f, size / 128.0f);
 
-    // Keep the original icon's antialiased silhouette and fill it with blue.
-    for (int i = 0; i < size * size; ++i) {
-        const DWORD alpha = pixels[i] >> 24;
-        pixels[i] = (alpha << 24) | ((alpha * 8 / 255) << 16) |
-                    ((alpha * 120 / 255) << 8) | (alpha * 237 / 255);
-    }
-    for (int y = 0; y < height; ++y) {
-        const int row = y * 9 / height;
-        const unsigned glyphs = (first[row] << 7) | second[row];
-        for (int x = 0; x < width; ++x) {
-            if (glyphs & (1U << (12 - x * 13 / width))) {
-                DWORD& pixel = pixels[(top + y) * size + left + x];
-                pixel = (pixel >> 24) * 0x01010101;
-            }
+        Gdiplus::GraphicsPath silhouette;
+        silhouette.AddBezier(64.0f, 1.15f, 87.0f, 1.15f, 103.0f, 1.8f, 115.0f, 13.8f);
+        silhouette.AddBezier(115.0f, 13.8f, 126.0f, 24.8f, 127.35f, 41.0f, 127.35f, 64.0f);
+        silhouette.AddBezier(127.35f, 64.0f, 127.35f, 87.0f, 126.0f, 103.2f, 115.0f, 114.2f);
+        silhouette.AddBezier(115.0f, 114.2f, 103.0f, 126.2f, 87.0f, 126.85f, 64.0f, 126.85f);
+        silhouette.AddBezier(64.0f, 126.85f, 41.0f, 126.85f, 25.0f, 126.2f, 13.0f, 114.2f);
+        silhouette.AddBezier(13.0f, 114.2f, 2.0f, 103.2f, 0.65f, 87.0f, 0.65f, 64.0f);
+        silhouette.AddBezier(0.65f, 64.0f, 0.65f, 41.0f, 2.0f, 24.8f, 13.0f, 13.8f);
+        silhouette.AddBezier(13.0f, 13.8f, 25.0f, 1.8f, 41.0f, 1.15f, 64.0f, 1.15f);
+        silhouette.CloseFigure();
+        const Gdiplus::SolidBrush blue(Gdiplus::Color(255, 1, 118, 250));
+        drawn = graphics.FillPath(&blue, &silhouette);
+
+        // A slightly heavier stroke keeps the letters distinct at 16 px.
+        Gdiplus::Pen stroke(Gdiplus::Color(255, 252, 251, 252), size <= 20 ? 12.5f : 10.5f);
+        stroke.SetLineCap(Gdiplus::LineCapRound, Gdiplus::LineCapRound, Gdiplus::DashCapRound);
+        stroke.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::GraphicsPath letters;
+
+        // Draw the rounded letterforms on a 128-unit canvas with the cap height of АЯ.
+        if (layout == Layout::Azerty) {
+            const Gdiplus::PointF a[] = {{22.5f, 84.5f}, {40.5f, 44.0f}, {58.5f, 84.5f}};
+            letters.AddLines(a, std::size(a));
+            letters.StartFigure();
+            letters.AddLine(29.5f, 74.0f, 51.5f, 74.0f);
+            letters.StartFigure();
+            const Gdiplus::PointF z[] = {{74.0f, 44.0f}, {104.0f, 44.0f}, {74.0f, 84.5f}, {104.0f, 84.5f}};
+            letters.AddLines(z, std::size(z));
+        } else {
+            letters.AddLine(24.0f, 84.5f, 24.0f, 44.0f);
+            letters.AddLine(24.0f, 44.0f, 43.0f, 44.0f);
+            letters.AddBezier(43.0f, 44.0f, 62.0f, 44.0f, 62.0f, 68.5f, 43.0f, 68.5f);
+            letters.AddLine(43.0f, 68.5f, 24.0f, 68.5f);
+            letters.StartFigure();
+            letters.AddBezier(104.0f, 44.0f, 99.0f, 56.0f, 95.0f, 70.0f, 87.0f, 79.5f);
+            letters.AddBezier(87.0f, 79.5f, 84.0f, 83.5f, 81.0f, 84.5f, 76.0f, 84.5f);
+            letters.StartFigure();
+            letters.AddLine(73.5f, 44.0f, 91.0f, 71.5f);
         }
+        if (drawn == Gdiplus::Ok) {
+            drawn = graphics.DrawPath(&stroke, &letters);
+        }
+        graphics.Flush(Gdiplus::FlushIntentionSync);
     }
+    Gdiplus::GdiplusShutdown(token);
+    return drawn == Gdiplus::Ok;
 }
 
 void PaintPauseBadge(DWORD* pixels, int size, unsigned minutes) {
@@ -2024,11 +2057,13 @@ HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, L
         bitmap.bmiHeader.biCompression = BI_RGB;
         void* bits = nullptr;
         HBITMAP color = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (color && original.hbmColor &&
-            GetDIBits(dc, original.hbmColor, 0, size, bits, &bitmap, DIB_RGB_COLORS) == size) {
+        if (color && (state == SwitcherState::Enabled ||
+                      (original.hbmColor &&
+                       GetDIBits(dc, original.hbmColor, 0, size, bits, &bitmap, DIB_RGB_COLORS) == size))) {
             auto* pixels = static_cast<DWORD*>(bits);
+            bool painted = true;
             if (state == SwitcherState::Enabled) {
-                PaintLayoutIcon(pixels, size, layout);
+                painted = PaintLayoutIcon(pixels, size, layout);
             } else if (state == SwitcherState::Paused) {
                 PaintPauseBadge(pixels, size, pauseMinutes);
             } else {
@@ -2044,9 +2079,11 @@ HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, L
                     }
                 }
             }
-            ICONINFO styled = original;
-            styled.hbmColor = color;
-            modified = CreateIconIndirect(&styled);
+            if (painted) {
+                ICONINFO styled = original;
+                styled.hbmColor = color;
+                modified = CreateIconIndirect(&styled);
+            }
         }
         if (color) {
             DeleteObject(color);

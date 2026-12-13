@@ -44,7 +44,7 @@ In **0.1.7** and later, you can also right-click **FR-RU Switcher** in the Windo
 
 Starting with **0.1.9**, right-click the blue **AЯ** icon and choose **Pause → 5 min, 10 min, or 15 min** for a temporary pause. Choose **Disable** to stop corrections until you select **Enable**. While correction is off, Caps Lock and typing behave normally. Update checks remain available. The [Windows icon file](assets/fr-ru-switcher.ico) uses the same artwork as the icon built into the mod.
 
-Starting with **0.1.11**, large **AZ** or **РУ** letters fill the blue tray icon to show the active window's layout. During a pause it shows a pause symbol and the minutes remaining. Hover over the icon for the countdown in minutes and seconds. The icon turns red when correction is disabled.
+The blue tray icon shows **AZ** or **РУ** for the active window's layout. Starting with **0.1.12**, the rounded letters match the style of the original **АЯ** artwork. During a pause the icon shows a pause symbol and the minutes remaining. Hover over it for the countdown in minutes and seconds. The icon turns red when correction is disabled.
 
 Use the steps below for the first update from 0.1.5 or earlier, or whenever you want to update manually.
 
