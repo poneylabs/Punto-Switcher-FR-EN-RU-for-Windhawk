@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.3
+// @version         0.1.4
 // @include         windhawk-mod.exe
 // @architecture    x86-64
 // @compilerOptions -luser32
@@ -19,7 +19,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 
 Чтобы добавить свои слова, откройте настройки мода, укажите слова в правильной
 раскладке в поле нужного языка и сохраните настройки. Слова можно разделять
-пробелами, запятыми и точками с запятой. Автозамена работает для слов от 3 до 64 символов.
+пробелами, запятыми и точками с запятой. Мод также исправляет короткие слова
+вроде «у», «на», «за», «a» и «an», если набранная комбинация не известна
+в текущей раскладке. Для слов из одной или двух букв цифры и знаки не заменяются.
 
 Исправление обрабатывается локально. Мод не пишет историю ввода и не использует
 буфер обмена. Закройте версию AutoHotkey перед включением мода.
@@ -50,6 +52,7 @@ Windows (FR или ENG), если он уже использовался. Одн
 #include <windows.h>
 #include <windhawk_tool_mod.h>
 
+#include <algorithm>
 #include <cwchar>
 #include <iterator>
 #include <string>
@@ -60,6 +63,8 @@ Windows (FR или ENG), если он уже использовался. Одн
 namespace {
 
 constexpr std::wstring_view kFrenchWords =
+    L"a à i y ah am an as at be by do go he hi if in is it me my no of oh on or so the to up us we "
+    L"au ça ce ci de du en es et eu il je la le lu ma ne ni nu on ou où sa se si ta te tu un va vu "
     L"bonjour bonsoir salut merci beaucoup cordialement bien très tres bonne journée journee "
     L"soirée soiree demain souvent hier matin après apres midi semaine mois année annee avec "
     L"sans pour dans vous nous votre vos notre nos leurs mon mes son ses elle ils elles tout "
@@ -79,6 +84,7 @@ constexpr std::wstring_view kFrenchWords =
     L"moins quelques jours fin début debut prochain prochaine lundi mardi mercredi jeudi "
     L"vendredi samedi dimanche";
 constexpr std::wstring_view kRussianWords =
+    L"а в и к о с у я ах бы во вы да до её ее ей ем ж за же из им их ко ли ль мы на не ни но ну об он от ох по со то ты уж ух "
     L"привет здравствуй здравствуйте добрый доброе утро день вечер ночи спасибо большое "
     L"пожалуйста давай давайте хорошо отлично супер понятно ладно конечно пока как дела что "
     L"почему когда где кто это этот здесь меня мне тебе тебя вас вам нас мой моя твой наш все "
@@ -281,10 +287,17 @@ HKL OtherLayout(Layout layout) {
 }
 
 bool IsKnownCorrection(const Word& candidate, Layout source) {
+    if (candidate.incomplete || candidate.typed.empty()) {
+        return false;
+    }
+    if (candidate.typed.size() < 3 &&
+        !std::all_of(candidate.typed.begin(), candidate.typed.end(),
+                     [](wchar_t ch) { return IsCharAlphaW(ch) != FALSE; })) {
+        return false;
+    }
     const auto& from = source == Layout::Azerty ? latinWords : russianWords;
     const auto& to = source == Layout::Azerty ? russianWords : latinWords;
-    return !candidate.incomplete && candidate.typed.size() >= 3 &&
-           !from.contains(Lower(candidate.typed)) && to.contains(Lower(candidate.converted));
+    return !from.contains(Lower(candidate.typed)) && to.contains(Lower(candidate.converted));
 }
 
 void AppendKey(Word& candidate, UINT scan, wchar_t typed, HKL other, bool shifted, bool caps) {
