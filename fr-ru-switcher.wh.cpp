@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.4
+// @version         0.1.5
 // @include         windhawk-mod.exe
 // @architecture    x86-64
 // @compilerOptions -luser32
@@ -22,6 +22,8 @@ Windows (FR или ENG), если он уже использовался. Одн
 пробелами, запятыми и точками с запятой. Мод также исправляет короткие слова
 вроде «у», «на», «за», «a» и «an», если набранная комбинация не известна
 в текущей раскладке. Для слов из одной или двух букв цифры и знаки не заменяются.
+В русской раскладке отдельные «Ь» и «ь» перед пробелом исправляются на «?»
+и «,» соответственно с переключением на AZERTY.
 
 Исправление обрабатывается локально. Мод не пишет историю ввода и не использует
 буфер обмена. Закройте версию AutoHotkey перед включением мода.
@@ -286,6 +288,18 @@ HKL OtherLayout(Layout layout) {
     return lastAzertyHkl ? lastAzertyHkl : frenchHkl;
 }
 
+std::wstring_view StandalonePunctuation(std::wstring_view typed, Layout source) {
+    if (source == Layout::Russian) {
+        if (typed == L"Ь") {
+            return L"?";
+        }
+        if (typed == L"ь") {
+            return L",";
+        }
+    }
+    return {};
+}
+
 bool IsKnownCorrection(const Word& candidate, Layout source) {
     if (candidate.incomplete || candidate.typed.empty()) {
         return false;
@@ -297,7 +311,9 @@ bool IsKnownCorrection(const Word& candidate, Layout source) {
     }
     const auto& from = source == Layout::Azerty ? latinWords : russianWords;
     const auto& to = source == Layout::Azerty ? russianWords : latinWords;
-    return !from.contains(Lower(candidate.typed)) && to.contains(Lower(candidate.converted));
+    return !from.contains(Lower(candidate.typed)) &&
+           (!StandalonePunctuation(candidate.typed, source).empty() ||
+            to.contains(Lower(candidate.converted)));
 }
 
 void AppendKey(Word& candidate, UINT scan, wchar_t typed, HKL other, bool shifted, bool caps) {
@@ -326,11 +342,15 @@ bool RequestLayout(const Target& original, HKL desired) {
            current.hkl == desired;
 }
 
-std::vector<INPUT> ReplacementKeys(const Word& candidate, HKL layout, bool caps, bool afterSpace) {
+std::vector<INPUT> ReplacementKeys(const Word& candidate, HKL layout, bool caps, bool afterSpace,
+                                   std::wstring_view replacement = {}) {
+    if (replacement.empty()) {
+        replacement = candidate.converted;
+    }
     const size_t spaces = candidate.spaces + (afterSpace ? 1 : 0);
     std::vector<INPUT> input;
     input.reserve(2 * (candidate.typed.size() + candidate.spaces +
-                       2 * candidate.converted.size() + spaces));
+                       2 * replacement.size() + spaces));
     auto addEvent = [&](WORD vk, WORD scan, DWORD flags) {
         INPUT event{};
         event.type = INPUT_KEYBOARD;
@@ -344,7 +364,7 @@ std::vector<INPUT> ReplacementKeys(const Word& candidate, HKL layout, bool caps,
     // Notepad может исказить серию VK_PACKET. В новой раскладке
     // отправляем физические клавиши и даём Windows получить символы.
     bool shiftDown = false;
-    for (wchar_t ch : candidate.converted) {
+    for (wchar_t ch : replacement) {
         const SHORT key = VkKeyScanExW(ch, layout);
         if (key == -1) {
             return {};
@@ -380,13 +400,16 @@ std::vector<INPUT> ReplacementKeys(const Word& candidate, HKL layout, bool caps,
 }
 
 bool Replace(bool afterSpace) {
-    if (word.incomplete || word.typed.empty() || word.typed == word.converted ||
+    const Layout source = IdentifyLayout(target.hkl);
+    const auto punctuation = afterSpace ? StandalonePunctuation(word.typed, source) : std::wstring_view{};
+    if (word.incomplete || word.typed.empty() ||
+        (punctuation.empty() && word.typed == word.converted) ||
         !(CurrentTarget() == target) || PasswordEdit(target.focus)) {
         return false;
     }
     const Target original = target;
-    const HKL layout = OtherLayout(IdentifyLayout(original.hkl));
-    auto input = ReplacementKeys(word, layout, capsOn, afterSpace);
+    const HKL layout = OtherLayout(source);
+    auto input = ReplacementKeys(word, layout, capsOn, afterSpace, punctuation);
     if (input.empty() || !RequestLayout(original, layout)) {
         return false;
     }
@@ -406,6 +429,9 @@ bool Replace(bool afterSpace) {
         return sent != 0;
     }
     target.hkl = layout;
+    if (!punctuation.empty()) {
+        word.converted.assign(punctuation);
+    }
     word.typed.swap(word.converted);
     word.spaces += afterSpace ? 1 : 0;
     return true;
