@@ -10,13 +10,25 @@ A single Caps Lock press toggles capitalization. Press it twice within 300 ms to
 
 ## Install
 
-Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. Download the mod file above, open an administrator PowerShell in the folder containing it, and run:
+Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. If the legacy AutoHotkey switcher is running, close it before enabling this mod.
+
+1. Download `fr-ru-switcher.wh.cpp` using the link at the top. Open it in Notepad and copy the entire file.
+2. In Windhawk, click **Create a new mod**. If prompted, install the development tools first. To update an existing copy, open **FR-RU Switcher** in Windhawk and edit that mod instead.
+3. Replace all the code in the Windhawk editor with the contents of the downloaded file.
+4. Click **Compile mod**. After compilation succeeds, select **Exit editing mode** and make sure **FR-RU Switcher** is enabled.
+
+<details>
+<summary>Optional PowerShell installation</summary>
+
+Open an administrator PowerShell in the folder containing the downloaded file and run:
 
 ```powershell
 & 'C:\Program Files\Windhawk\windhawk-cli.exe' mod install --file (Resolve-Path '.\fr-ru-switcher.wh.cpp').Path
 ```
 
-If the legacy AutoHotkey switcher is running, close it before enabling the Windhawk mod. Open **FR-RU Switcher** settings in Windhawk to add your own French, English or Russian words, disable automatic correction, or exclude another application.
+</details>
+
+Open **FR-RU Switcher** settings in Windhawk to add your own French, English or Russian words, disable automatic correction, or exclude another application.
 
 Try `ghbdtn` → `привет`, `cgfcb;j` → `спасибо`, `ищтощгк` → `bonjour`, and `руддщ` → `hello` with a space after each word. [Windows test results and dictionary regeneration notes](CHECKS.md).
 
