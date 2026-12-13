@@ -8,6 +8,8 @@ Common short words are included. For example, `yf ` becomes `на ` and switches
 
 A single Caps Lock press toggles capitalization. Press it twice within 300 ms to restore the previous Caps Lock state and correct the last word typed in the current field. Corrections work offline. The mod does not use the clipboard or log typing.
 
+Starting with **0.1.10**, select a phrase inside an editable field and press **Tab** twice within 300 ms to convert the selection and switch the input layout. This works with a single line of up to 512 characters in fields that expose editable text selections through Windows UI Automation. A plain single Tab can be delayed by up to 300 ms. Turn off **Исправлять выделенный текст двойным Tab** in the mod settings to remove that delay.
+
 ## Install
 
 Use Windhawk 2.0 beta 1 or later and enable the Windows layouts **French (classic AZERTY)** and **Russian**. The mod also recognizes the ENG profile with a physical AZERTY layout. If the legacy AutoHotkey switcher is running, close it before enabling this mod.
@@ -41,6 +43,8 @@ Starting with **0.1.8**, open **FR-RU Switcher → Settings** in the Windhawk 2.
 In **0.1.7** and later, you can also right-click **FR-RU Switcher** in the Windows notification area next to the clock and choose **Check for updates**. Look under the hidden-icons arrow **˄** if the icon is missing from the taskbar.
 
 Starting with **0.1.9**, right-click the blue **AЯ** icon and choose **Pause → 5 min, 10 min, or 15 min** for a temporary pause. Choose **Disable** to stop corrections until you select **Enable**. While correction is off, Caps Lock and typing behave normally. Update checks remain available. The [Windows icon file](assets/fr-ru-switcher.ico) uses the same artwork as the icon built into the mod.
+
+Starting with **0.1.10**, the tray icon shows **AZ** or **РУ** for the active window. During a pause it shows a pause symbol and the minutes remaining. Hover over the icon for the countdown in minutes and seconds. The icon turns red when correction is disabled.
 
 Use the steps below for the first update from 0.1.5 or earlier, or whenever you want to update manually.
 

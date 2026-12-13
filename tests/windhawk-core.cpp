@@ -60,6 +60,35 @@ std::wstring ReplayReplacement(const std::vector<INPUT>& input, std::wstring tex
     return shifted ? L"<Shift still held>" : text;
 }
 
+std::vector<DWORD> TrayPixels(int size, SwitcherState state, unsigned minutes = 0,
+                            Layout layout = Layout::Other) {
+    HICON icon = CreateSwitcherIcon(size, state, minutes, layout);
+    if (!icon) {
+        return {};
+    }
+    ICONINFO info{};
+    std::vector<DWORD> pixels;
+    if (GetIconInfo(icon, &info)) {
+        if (HDC dc = GetDC(nullptr)) {
+            BITMAPINFO bitmap{};
+            bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
+            bitmap.bmiHeader.biWidth = size;
+            bitmap.bmiHeader.biHeight = -size;
+            bitmap.bmiHeader.biPlanes = 1;
+            bitmap.bmiHeader.biBitCount = 32;
+            pixels.resize(size * size);
+            if (GetDIBits(dc, info.hbmColor, 0, size, pixels.data(), &bitmap, DIB_RGB_COLORS) != size) {
+                pixels.clear();
+            }
+            ReleaseDC(nullptr, dc);
+        }
+        DeleteObject(info.hbmColor);
+        DeleteObject(info.hbmMask);
+    }
+    DestroyIcon(icon);
+    return pixels;
+}
+
 int main() {
     frenchHkl = LoadKeyboardLayoutW(L"0000040C", 0);
     russianHkl = LoadKeyboardLayoutW(L"00000419", 0);
@@ -106,6 +135,22 @@ int main() {
     check(!IsKnownCorrection(FromKeys(L"zzqqzz", frenchHkl), Layout::Azerty), "unknown word");
     check(IdentifyLayout(reinterpret_cast<HKL>(0x040C0409)) == Layout::Azerty, "ENG AZERTY");
     check(IdentifyLayout(reinterpret_cast<HKL>(0x04090409)) == Layout::Other, "ENG QWERTY");
+    const auto selectedRussian = ConvertSelection(L"Ghbdtn  cgfcb;j 42", frenchHkl, russianHkl);
+    check(selectedRussian && selectedRussian->layout == russianHkl &&
+              selectedRussian->text == L"Привет  спасибо 42" &&
+              ReplayReplacement(ReplacementKeys({}, russianHkl, true, false, selectedRussian->text),
+                                L"", russianHkl, true) == selectedRussian->text,
+          "selection to Russian preserves repeated spaces, digits and case and emits no backspaces");
+    const auto selectedAzerty = ConvertSelection(L"Ищтощгк жуксш", frenchHkl, russianHkl);
+    check(selectedAzerty && selectedAzerty->layout == frenchHkl && selectedAzerty->text == L"Bonjour merci" &&
+              ReplayReplacement(ReplacementKeys({}, frenchHkl, false, false, selectedAzerty->text),
+                                L"", frenchHkl, false) == selectedAzerty->text,
+          "selection to AZERTY uses the physical keys of the whole phrase");
+    check(!ConvertSelection(L"ghbdtn мир", frenchHkl, russianHkl) &&
+              !ConvertSelection(L"ghbdtn\nqwert", frenchHkl, russianHkl) &&
+              !ConvertSelection(L"123", frenchHkl, russianHkl) &&
+              !ConvertSelection(std::wstring(kMaxSelection + 1, L'a'), frenchHkl, russianHkl),
+          "selection rejects mixed, multiline, nonalphabetic and oversized text");
     const Word unknown = FromKeys(L"qwert", frenchHkl);
     check(unknown.converted == L"фяуке" && !IsKnownCorrection(unknown, Layout::Azerty),
           "manual conversion outside dictionaries");
@@ -210,6 +255,34 @@ int main() {
         if (icon) {
             DestroyIcon(icon);
         }
+    }
+    const auto enabledIcon = TrayPixels(32, SwitcherState::Enabled);
+    const auto disabledIcon = TrayPixels(32, SwitcherState::Disabled);
+    const size_t background = 5 * 32 + 16;
+    check(enabledIcon.size() == 32 * 32 && disabledIcon.size() == 32 * 32 &&
+              (enabledIcon[background] & 0xff) > ((enabledIcon[background] >> 16) & 0xff) &&
+              ((disabledIcon[background] >> 16) & 0xff) > (disabledIcon[background] & 0xff) &&
+              (disabledIcon.front() & 0xff000000) == (enabledIcon.front() & 0xff000000),
+          "disabled icon is red and retains its transparent corners");
+    const auto pausedTen = TrayPixels(32, SwitcherState::Paused, 10);
+    const auto pausedNine = TrayPixels(32, SwitcherState::Paused, 9);
+    const auto pausedSmall = TrayPixels(16, SwitcherState::Paused, 10);
+    check(!pausedTen.empty() && !pausedNine.empty() && pausedTen != pausedNine && pausedTen != enabledIcon,
+          "large pause badge displays the remaining minute count");
+    check(!pausedSmall.empty() && pausedSmall != TrayPixels(16, SwitcherState::Enabled) &&
+              pausedSmall != TrayPixels(16, SwitcherState::Paused, 9),
+          "16 px tray icon displays the pause mark and the remaining minutes");
+    for (const int size : {16, 32}) {
+        const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Azerty);
+        const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, 0, Layout::Russian);
+        check(!azertyIcon.empty() && !russianIcon.empty() && azertyIcon != russianIcon &&
+                  azertyIcon != TrayPixels(size, SwitcherState::Enabled),
+              "layout badges are distinct from each other and from the base icon");
+        check(TrayPixels(size, SwitcherState::Paused, 5, Layout::Russian) ==
+                  TrayPixels(size, SwitcherState::Paused, 5, Layout::Azerty) &&
+                  TrayPixels(size, SwitcherState::Disabled, 0, Layout::Russian) ==
+                  TrayPixels(size, SwitcherState::Disabled, 0, Layout::Azerty),
+              "pause and disabled appearance take priority over the layout badges");
     }
 
     if (failures == 0) {

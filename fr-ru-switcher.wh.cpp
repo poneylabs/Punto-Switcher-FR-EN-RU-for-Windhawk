@@ -2,11 +2,11 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.9
+// @version         0.1.10
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
-// @compilerOptions -luser32 -lwinhttp -lshell32 -lole32
+// @compilerOptions -luser32 -lwinhttp -lshell32 -lole32 -loleaut32 -lgdi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -17,6 +17,9 @@
 Windows (FR или ENG), если он уже использовался. Одно нажатие Caps Lock меняет регистр. Два нажатия за 300 мс
 возвращают регистр и исправляют последнее набранное слово даже вне словаря.
 После движения курсора или смены поля начните набирать слово заново.
+Чтобы исправить выделенную фразу в редактируемом поле, дважды нажмите Tab
+за 300 мс. Мод поддерживает выделение в одной строке до 512 символов в
+приложениях, которые предоставляют его через Windows UI Automation.
 
 Чтобы добавить свои слова, откройте настройки мода, укажите слова в правильной
 раскладке в поле нужного языка и сохраните настройки. Слова можно разделять
@@ -35,6 +38,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 В меню значка **Pause** приостанавливает исправление на 5, 10 или 15 минут.
 **Disable** выключает исправление до нажатия **Enable**. Во время паузы и
 отключения клавиши работают как обычно, а проверка обновлений доступна.
+У активного окна с поддерживаемой раскладкой значок показывает AZ или РУ.
+На паузе значок показывает символ паузы, а если хватает места — оставшиеся
+минуты. При наведении виден обратный отсчёт. При отключении значок красный.
 При выходе новой версии мод предложит обновиться. После подтверждения Windhawk
 соберёт новую версию с прежним идентификатором и сохранит пользовательские словари.
 
@@ -49,6 +55,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 /*
 - autoCorrect: true
   $name: Автозамена по пробелу
+- doubleTabSelection: true
+  $name: Исправлять выделенный текст двойным Tab
+  $description: Два нажатия Tab за 300 мс. Одиночный Tab может сработать с задержкой до 300 мс.
 - checkUpdates: true
   $name: Проверять обновления автоматически
   $description: Проверять релизы на GitHub раз в день. Кнопка Check for updates на этой вкладке сразу запрашивает проверку.
@@ -67,7 +76,9 @@ Windows (FR или ENG), если он уже использовался. Одн
 #include <windows.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <uiautomationclient.h>
 #include <winhttp.h>
+#include <wrl/client.h>
 #define WH_TOOL_MOD_HYBRID
 #include <windhawk_tool_mod.h>
 
@@ -77,6 +88,7 @@ Windows (FR или ENG), если он уже использовался. Одн
 #include <cwchar>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -161,7 +173,7 @@ constexpr std::wstring_view kWhitespace = L" \t\r\n\v\f";
 constexpr std::wstring_view kCustomWordSeparators = L" \t\r\n\v\f,;";
 Dictionary latinWords, russianWords, excludedApps;
 HKL frenchHkl, russianHkl, lastAzertyHkl;
-bool autoCorrect;
+bool autoCorrect, doubleTabSelection;
 Target target;
 Word word;
 bool excluded;
@@ -512,6 +524,334 @@ bool IsDown(int vk) {
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+bool TabModifiersDown() {
+    return IsDown(VK_SHIFT) || IsDown(VK_CONTROL) || IsDown(VK_MENU) ||
+           IsDown(VK_LWIN) || IsDown(VK_RWIN);
+}
+
+constexpr int kMaxSelection = 512;
+
+struct SelectionReplacement {
+    HKL layout;
+    std::wstring text;
+};
+
+std::optional<SelectionReplacement> ConvertSelection(std::wstring_view selected, HKL azerty, HKL russian) {
+    if (selected.empty() || selected.size() > kMaxSelection) {
+        return std::nullopt;
+    }
+    bool hasLatin = false;
+    bool hasRussian = false;
+    for (wchar_t ch : selected) {
+        if (ch < L' ' || ch == 0x2028 || ch == 0x2029) {
+            return std::nullopt;
+        }
+        if ((ch >= L'А' && ch <= L'я') || ch == L'Ё' || ch == L'ё') {
+            hasRussian = true;
+        } else if (IsCharAlphaW(ch)) {
+            if (ch > 0x024f) {
+                return std::nullopt;
+            }
+            hasLatin = true;
+        }
+    }
+    if (hasLatin == hasRussian) {
+        return std::nullopt;
+    }
+    const HKL source = hasLatin ? azerty : russian;
+    SelectionReplacement result{hasLatin ? russian : azerty, {}};
+    result.text.reserve(selected.size());
+    for (wchar_t ch : selected) {
+        // Spaces and digits are common to both layouts and should stay as displayed.
+        if (ch == L' ' || (ch >= L'0' && ch <= L'9')) {
+            result.text.push_back(ch);
+            continue;
+        }
+        const SHORT key = VkKeyScanExW(ch, source);
+        const UINT vk = LOBYTE(key);
+        const UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, source);
+        const bool shifted = HIBYTE(key) != 0;
+        if (key == -1 || HIBYTE(key) > 1 || !scan ||
+            KeyChar(scan, vk, source, shifted, false) != ch) {
+            return std::nullopt;
+        }
+        const UINT otherVk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, result.layout);
+        const wchar_t converted = KeyChar(scan, otherVk, result.layout, shifted, false);
+        if (!converted) {
+            return std::nullopt;
+        }
+        result.text.push_back(converted);
+    }
+    return result;
+}
+
+using Microsoft::WRL::ComPtr;
+
+std::optional<std::wstring> ReadSelectedText(IUIAutomation& automation, const Target& original) {
+    if (!(CurrentTarget() == original)) {
+        return std::nullopt;
+    }
+    ComPtr<IUIAutomationElement> element;
+    DWORD process = 0;
+    GetWindowThreadProcessId(original.focus, &process);
+    int elementProcess = 0;
+    BOOL password = TRUE;
+    if (FAILED(automation.GetFocusedElement(element.GetAddressOf())) || !element ||
+        FAILED(element->get_CurrentProcessId(&elementProcess)) || static_cast<DWORD>(elementProcess) != process ||
+        FAILED(element->get_CurrentIsPassword(&password)) || password) {
+        return std::nullopt;
+    }
+    ComPtr<IUIAutomationTextPattern> pattern;
+    ComPtr<IUIAutomationTextRangeArray> ranges;
+    int count = 0;
+    if (FAILED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(pattern.GetAddressOf()))) ||
+        !pattern || FAILED(pattern->GetSelection(ranges.GetAddressOf()))) {
+        return std::nullopt;
+    }
+    if (!ranges || FAILED(ranges->get_Length(&count)) || count != 1) {
+        return std::nullopt;
+    }
+    ComPtr<IUIAutomationTextRange> range;
+    if (FAILED(ranges->GetElement(0, range.GetAddressOf())) || !range) {
+        return std::nullopt;
+    }
+    // Refuse read-only selections before reading their text or sending keys.
+    VARIANT readOnly{};
+    const HRESULT attribute = range->GetAttributeValue(UIA_IsReadOnlyAttributeId, &readOnly);
+    const bool editable = SUCCEEDED(attribute) && readOnly.vt == VT_BOOL && readOnly.boolVal == VARIANT_FALSE;
+    VariantClear(&readOnly);
+    if (!editable) {
+        return std::nullopt;
+    }
+    BSTR text = nullptr;
+    const HRESULT read = range->GetText(kMaxSelection + 1, &text);
+    std::optional<std::wstring> result;
+    BOOL focused = FALSE;
+    if (SUCCEEDED(read) && SysStringLen(text) <= kMaxSelection &&
+        SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) && focused) {
+        result.emplace(text ? text : L"", SysStringLen(text));
+    }
+    SysFreeString(text);
+    return result;
+}
+
+constexpr UINT kSelectionReady = WM_APP + 2;
+
+struct SelectionCheck {
+    HANDLE event = nullptr;
+    HANDLE worker = nullptr;
+    DWORD owner = 0;
+    std::mutex mutex;
+    Target original;
+    std::optional<std::wstring> text;
+    bool busy = false;
+    bool cancelled = false;
+    unsigned revision = 0;
+    ULONGLONG started = 0;
+
+    static DWORD WINAPI Run(void* context) {
+        auto& self = *static_cast<SelectionCheck*>(context);
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            ComPtr<IUIAutomation2> automation;
+            if (SUCCEEDED(initialized)) {
+                CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_PPV_ARGS(automation.GetAddressOf()));
+            }
+            if (automation) {
+                automation->put_AutoSetFocus(FALSE);
+                automation->put_ConnectionTimeout(200);
+                automation->put_TransactionTimeout(200);
+            }
+            const HANDLE events[] = {stop, self.event};
+            while (WaitForMultipleObjects(std::size(events), events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+                Target original;
+                {
+                    std::lock_guard lock(self.mutex);
+                    original = self.original;
+                }
+                auto text = automation ? ReadSelectedText(*automation.Get(), original) : std::nullopt;
+                {
+                    std::lock_guard lock(self.mutex);
+                    self.text = std::move(text);
+                }
+                PostThreadMessageW(self.owner, kSelectionReady, 0, 0);
+            }
+        }
+        if (SUCCEEDED(initialized)) {
+            CoUninitialize();
+        }
+        return 0;
+    }
+
+    void Start() {
+        owner = GetCurrentThreadId();
+        event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (event) {
+            worker = CreateThread(nullptr, 0, Run, this, 0, nullptr);
+        }
+    }
+
+    void Stop() {
+        if (worker) {
+            WaitForSingleObject(worker, INFINITE);
+            CloseHandle(worker);
+            worker = nullptr;
+        }
+        if (event) {
+            CloseHandle(event);
+            event = nullptr;
+        }
+        busy = false;
+        text.reset();
+    }
+
+    void Request(const Target& current) {
+        std::lock_guard lock(mutex);
+        original = current;
+        busy = true;
+        cancelled = false;
+        started = GetTickCount64();
+        revision = switcherRevision.load(std::memory_order_acquire);
+        SetEvent(event);
+    }
+};
+
+SelectionCheck selectionCheck;
+Target pendingTab;
+UINT_PTR tabTimer;
+DWORD firstTabTime;
+bool swallowTabUp;
+bool doubleTabDown;
+bool nativeTabDown;
+
+void SendTabs(const Target& original, unsigned count) {
+    if (!(CurrentTarget() == original) || TabModifiersDown()) {
+        return;
+    }
+    INPUT input[4]{};
+    for (unsigned i = 0; i < count * 2; ++i) {
+        input[i].type = INPUT_KEYBOARD;
+        input[i].ki = {VK_TAB, 0, i % 2 ? KEYEVENTF_KEYUP : 0U, 0, kOwnInput};
+    }
+    SendInput(count * 2, input, sizeof(INPUT));
+}
+
+void FinishPendingTab(bool send) {
+    if (tabTimer) {
+        KillTimer(nullptr, tabTimer);
+        tabTimer = 0;
+        if (send) {
+            word.Clear();
+            SendTabs(pendingTab, 1);
+        }
+    }
+}
+
+void FinishSelection() {
+    std::optional<std::wstring> text;
+    {
+        std::lock_guard lock(selectionCheck.mutex);
+        text.swap(selectionCheck.text);
+    }
+    selectionCheck.busy = false;
+    const auto original = selectionCheck.original;
+    if (selectionCheck.cancelled || !SwitcherEnabled() || TabModifiersDown() ||
+        selectionCheck.revision != switcherRevision.load(std::memory_order_acquire) ||
+        GetTickCount64() - selectionCheck.started > 1000 || !(CurrentTarget() == original)) {
+        return;
+    }
+    if (text && text->empty() && Replace(false)) {
+        return;
+    }
+    word.Clear();
+    if (!text) {
+        return;
+    }
+    if (text->empty()) {
+        SendTabs(original, 2);
+        return;
+    }
+    const auto replacement = ConvertSelection(*text, OtherLayout(Layout::Russian), russianHkl);
+    if (!replacement || PasswordEdit(original.focus)) {
+        return;
+    }
+    const bool caps = (GetKeyState(VK_CAPITAL) & 1) != 0;
+    auto input = ReplacementKeys({}, replacement->layout, caps, false, replacement->text);
+    const bool changeLayout = original.hkl != replacement->layout;
+    if (input.empty() || (changeLayout && !RequestLayout(original, replacement->layout))) {
+        return;
+    }
+    Target changed = original;
+    changed.hkl = replacement->layout;
+    if (CurrentTarget() == changed && !PasswordEdit(changed.focus)) {
+        if (SwitcherEnabled() && selectionCheck.revision == switcherRevision.load(std::memory_order_acquire) &&
+            SendInput(static_cast<UINT>(input.size()), input.data(), sizeof(INPUT))) {
+            target = changed;
+        } else if (changeLayout) {
+            RequestLayout(changed, original.hkl);
+        }
+    }
+}
+
+bool HandleSelectionTab(const KBDLLHOOKSTRUCT& key, bool down) {
+    if (key.vkCode != VK_TAB) {
+        if (down) {
+            // Don't inject a delayed Tab while a new shortcut modifier is pressing.
+            const UINT vk = key.vkCode;
+            FinishPendingTab(vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU &&
+                             !(vk >= VK_LSHIFT && vk <= VK_RMENU) && vk != VK_LWIN && vk != VK_RWIN);
+            selectionCheck.cancelled = true;
+        }
+        return false;
+    }
+    if (!down) {
+        doubleTabDown = false;
+        nativeTabDown = false;
+        return std::exchange(swallowTabUp, false);
+    }
+    if (nativeTabDown) {
+        return false;
+    }
+    if (swallowTabUp) {
+        if (doubleTabDown) {
+            return true;
+        }
+        // The key is held. Replay the first press and let normal repeat through.
+        FinishPendingTab(true);
+        swallowTabUp = false;
+        nativeTabDown = true;
+        return false;
+    }
+    if (!doubleTabSelection || !selectionCheck.worker || selectionCheck.busy ||
+        !SwitcherEnabled() || TabModifiersDown() || !UpdateTarget()) {
+        FinishPendingTab(true);
+        selectionCheck.cancelled = true;
+        nativeTabDown = true;
+        return false;
+    }
+    if (tabTimer && target == pendingTab && key.time - firstTabTime <= kDoublePressMs) {
+        FinishPendingTab(false);
+        firstCapsPress = false;
+        correctOnCapsRelease = false;
+        selectionCheck.Request(target);
+        swallowTabUp = doubleTabDown = true;
+        return true;
+    }
+    FinishPendingTab(true);
+    tabTimer = SetTimer(nullptr, 0, kDoublePressMs, nullptr);
+    if (!tabTimer) {
+        nativeTabDown = true;
+        return false;
+    }
+    pendingTab = target;
+    firstTabTime = key.time;
+    swallowTabUp = true;
+    firstCapsPress = false;
+    correctOnCapsRelease = false;
+    return true;
+}
+
 bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
     if (key.dwExtraInfo == kOwnInput) {
         return false;
@@ -539,6 +879,9 @@ bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
             capsDown = IsDown(VK_CAPITAL);
             capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
         }
+    }
+    if (HandleSelectionTab(key, down)) {
+        return true;
     }
     if (!active) {
         // Запоминаем только границу слова, без символов, набранных на паузе.
@@ -652,6 +995,8 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM message, LPARAM data) {
 LRESULT CALLBACK MouseProc(int code, WPARAM message, LPARAM data) {
     if (code == HC_ACTION && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
                               message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN)) {
+        FinishPendingTab(true);
+        selectionCheck.cancelled = true;
         word.Clear();
         firstCapsPress = false;
         correctOnCapsRelease = false;
@@ -670,13 +1015,28 @@ DWORD WINAPI RunSwitcher(void*) {
     }
     SetEvent(ready);
     if (keyboardHook && mouseHook) {
+        MSG msg;
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+        if (doubleTabSelection) {
+            selectionCheck.Start();
+        }
         while (MsgWaitForMultipleObjects(1, &stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
-            MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_TIMER && !msg.hwnd && msg.wParam == tabTimer) {
+                    FinishPendingTab(true);
+                    continue;
+                }
+                if (msg.message == kSelectionReady && !msg.hwnd) {
+                    FinishSelection();
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+    }
+    if (selectionCheck.worker) {
+        SetEvent(stop);
     }
     if (mouseHook) {
         UnhookWindowsHookEx(mouseHook);
@@ -684,6 +1044,9 @@ DWORD WINAPI RunSwitcher(void*) {
     if (keyboardHook) {
         UnhookWindowsHookEx(keyboardHook);
     }
+    FinishPendingTab(false);
+    swallowTabUp = doubleTabDown = nativeTabDown = false;
+    selectionCheck.Stop();
     return 0;
 }
 
@@ -729,6 +1092,7 @@ BOOL WhTool_ModInit() {
     AddWords(latinWords, ReadTextSetting(L"customFrenchWords"), kCustomWordSeparators);
     AddWords(russianWords, ReadTextSetting(L"customRussianWords"), kCustomWordSeparators);
     autoCorrect = Wh_GetIntSetting(L"autoCorrect") != 0;
+    doubleTabSelection = Wh_GetIntSetting(L"doubleTabSelection") != 0;
     excludedApps = ReadWords(ReadTextSetting(L"excludedApps"));
     RestoreSwitcherDeadline();
     ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -1029,58 +1393,99 @@ void InstallUpdate(const std::wstring& version) {
 constexpr UINT kUpdateTrayMessage = WM_APP + 1;
 constexpr wchar_t kManualUpdateMessageName[] = L"poneylabs.FR-RU-Switcher.CheckForUpdates";
 
-HICON CreateSwitcherIcon(int size);
+HICON CreateSwitcherIcon(int size, SwitcherState state = SwitcherState::Enabled,
+                         unsigned pauseMinutes = 0, Layout layout = Layout::Other);
 
 struct UpdateTray {
     static constexpr wchar_t kWindowClass[] = L"FR-RU Switcher Update Tray";
     static constexpr UINT kCheckCommand = 1;
     static constexpr UINT kToggleCommand = 2;
     static constexpr UINT kPauseCommand = 3;
-    static constexpr UINT_PTR kPauseTimer = 1;
+    static constexpr UINT_PTR kAppearanceTimer = 1;
     static constexpr std::array<unsigned, 3> kPauseMinutes = {5, 10, 15};
 
     HINSTANCE module = nullptr;
     HWND window = nullptr;
     HICON customIcon = nullptr;
+    SwitcherState iconState = SwitcherState::Enabled;
+    Layout iconLayout = Layout::Other;
+    int iconSize = 0;
+    unsigned iconMinutes = 0;
+    std::wstring iconTooltip;
     UINT taskbarCreated = 0;
     UINT manualUpdateMessage = 0;
     bool requested = false;
     bool checking = false;
 
-    const wchar_t* RefreshPauseTimer() const {
-        KillTimer(window, kPauseTimer);
+    void RefreshAppearance(NOTIFYICONDATAW& icon) {
         const auto deadline = switcherDeadline.load(std::memory_order_relaxed);
         const auto now = SystemTimeTicks();
-        switch (SwitcherStateAt(deadline, now)) {
-        case SwitcherState::Disabled:
-            return L"FR-RU Switcher — disabled";
-        case SwitcherState::Paused: {
-            const auto remainingMs = (deadline - now + 9999) / 10000;
-            SetTimer(window, kPauseTimer, static_cast<UINT>(std::min<ULONGLONG>(remainingMs, 60000)), nullptr);
-            return L"FR-RU Switcher — paused";
+        const auto state = SwitcherStateAt(deadline, now);
+        const int size = GetSystemMetrics(SM_CXSMICON);
+        unsigned minutes = 0;
+        Layout layout = Layout::Other;
+        std::wstring tip = L"FR-RU Switcher";
+        if (state == SwitcherState::Paused) {
+            const auto seconds = (deadline - now + 9999999) / 10000000;
+            minutes = static_cast<unsigned>(std::min<ULONGLONG>((seconds + 59) / 60, 99));
+            tip += L" — paused (" + std::to_wstring(seconds / 60) +
+                (seconds % 60 < 10 ? L":0" : L":") + std::to_wstring(seconds % 60) + L" left)";
+        } else if (state == SwitcherState::Disabled) {
+            tip += L" — disabled";
+        } else {
+            const Target current = CurrentTarget();
+            HKL hkl = current.hkl;
+            if (!hkl) {
+                if (const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr)) {
+                    hkl = GetKeyboardLayout(thread);
+                }
+            }
+            layout = IdentifyLayout(hkl);
+            if (layout == Layout::Azerty) {
+                tip += L" — AZ (AZERTY)";
+            } else if (layout == Layout::Russian) {
+                tip += L" — РУ (ЙЦУКЕН)";
+            }
         }
-        default:
-            return L"FR-RU Switcher";
+        if (!customIcon || state != iconState || size != iconSize ||
+            minutes != iconMinutes || layout != iconLayout) {
+            if (const HICON replacement = CreateSwitcherIcon(size, state, minutes, layout)) {
+                if (customIcon) {
+                    DestroyIcon(customIcon);
+                }
+                customIcon = replacement;
+                iconState = state;
+                iconSize = size;
+                iconMinutes = minutes;
+                iconLayout = layout;
+                icon.uFlags |= NIF_ICON;
+            }
+        }
+        icon.hIcon = customIcon ? customIcon : LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+        if (tip != iconTooltip || (icon.uFlags & NIF_TIP)) {
+            iconTooltip = std::move(tip);
+            wcscpy_s(icon.szTip, std::size(icon.szTip), iconTooltip.c_str());
+            icon.uFlags |= NIF_TIP | NIF_SHOWTIP;
         }
     }
 
-    void RefreshTooltip() const {
+    void RefreshIcon() {
         NOTIFYICONDATAW icon{sizeof(icon)};
         icon.hWnd = window;
         icon.uID = 1;
-        icon.uFlags = NIF_TIP | NIF_SHOWTIP;
-        wcscpy_s(icon.szTip, std::size(icon.szTip), RefreshPauseTimer());
-        Shell_NotifyIconW(NIM_MODIFY, &icon);
+        RefreshAppearance(icon);
+        if (icon.uFlags) {
+            Shell_NotifyIconW(NIM_MODIFY, &icon);
+        }
     }
 
-    void AddIcon() const {
+    void AddIcon() {
         NOTIFYICONDATAW icon{sizeof(icon)};
         icon.hWnd = window;
         icon.uID = 1;
         icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         icon.uCallbackMessage = kUpdateTrayMessage;
-        icon.hIcon = customIcon ? customIcon : LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
-        wcscpy_s(icon.szTip, std::size(icon.szTip), RefreshPauseTimer());
+        RefreshAppearance(icon);
         if (Shell_NotifyIconW(NIM_ADD, &icon)) {
             icon.uVersion = NOTIFYICON_VERSION_4;
             Shell_NotifyIconW(NIM_SETVERSION, &icon);
@@ -1126,11 +1531,11 @@ struct UpdateTray {
             requested = true;
         } else if (command == kToggleCommand) {
             SetSwitcherDeadline(state == SwitcherState::Enabled ? kSwitcherDisabled : 0);
-            RefreshTooltip();
+            RefreshIcon();
         } else if (command >= kPauseCommand && command - kPauseCommand < kPauseMinutes.size() &&
                    state != SwitcherState::Disabled) {
             SetSwitcherDeadline(SystemTimeTicks() + kTicksPerMinute * kPauseMinutes[command - kPauseCommand]);
-            RefreshTooltip();
+            RefreshIcon();
         }
     }
 
@@ -1159,8 +1564,8 @@ struct UpdateTray {
             tray->AddIcon();
             return 0;
         }
-        if (tray && message == WM_TIMER && wParam == kPauseTimer) {
-            tray->RefreshTooltip();
+        if (tray && message == WM_TIMER && wParam == kAppearanceTimer) {
+            tray->RefreshIcon();
             return 0;
         }
         if (tray && tray->manualUpdateMessage && message == tray->manualUpdateMessage) {
@@ -1183,15 +1588,15 @@ struct UpdateTray {
             window = CreateWindowExW(WS_EX_TOOLWINDOW, kWindowClass, L"FR-RU Switcher", WS_POPUP,
                                      0, 0, 0, 0, nullptr, nullptr, module, this);
             if (window) {
-                customIcon = CreateSwitcherIcon(GetSystemMetrics(SM_CXSMICON));
                 AddIcon();
+                SetTimer(window, kAppearanceTimer, 500, nullptr);
             }
         }
     }
 
     ~UpdateTray() {
         if (window) {
-            KillTimer(window, kPauseTimer);
+            KillTimer(window, kAppearanceTimer);
             NOTIFYICONDATAW icon{sizeof(icon)};
             icon.hWnd = window;
             icon.uID = 1;
@@ -1371,7 +1776,7 @@ void Wh_ModUninit() {
 
 namespace {
 // Embedded 32 px PNG frame from assets/fr-ru-switcher.ico.
-HICON CreateSwitcherIcon(int size) {
+HICON LoadBaseSwitcherIcon(int size) {
     alignas(DWORD) static BYTE iconPng[] = {
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
         0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x20,
@@ -1514,6 +1919,130 @@ HICON CreateSwitcherIcon(int size) {
         0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     return CreateIconFromResourceEx(iconPng, sizeof(iconPng), TRUE, 0x00030000, size, size, LR_DEFAULTCOLOR);
+}
+
+using BadgeGlyph = std::array<unsigned, 5>;
+
+void PaintTrayBadge(DWORD* pixels, int size, SwitcherState state, unsigned minutes, Layout layout) {
+    constexpr BadgeGlyph digits[] = {
+        {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7},
+        {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 2, 2, 2},
+        {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
+    };
+    constexpr BadgeGlyph pause{5, 5, 5, 5, 5};
+    constexpr BadgeGlyph a{2, 5, 7, 5, 5}, z{7, 1, 2, 4, 7};
+    constexpr BadgeGlyph er{6, 5, 6, 4, 4}, u{5, 5, 3, 1, 6};
+    std::array<BadgeGlyph, 3> glyphs{};
+    size_t count = 0;
+    if (state == SwitcherState::Paused) {
+        glyphs[count++] = pause;
+        minutes = std::min(minutes, 99U);
+        if (minutes >= 10) {
+            glyphs[count++] = digits[minutes / 10];
+        }
+        if (minutes > 0) {
+            glyphs[count++] = digits[minutes % 10];
+        }
+    } else if (layout == Layout::Azerty) {
+        glyphs[count++] = a;
+        glyphs[count++] = z;
+    } else if (layout == Layout::Russian) {
+        glyphs[count++] = er;
+        glyphs[count++] = u;
+    }
+    if (!count) {
+        return;
+    }
+    const int scale = std::max(1, size / 24);
+    const int columns = 1 + 4 * static_cast<int>(count);
+    const int left = size - columns * scale - 1;
+    const int top = size - 7 * scale - 1;
+    if (left < 0 || top < 0) {
+        return;
+    }
+    const auto block = [&](int x, int y, DWORD color) {
+        for (int dy = 0; dy < scale; ++dy) {
+            for (int dx = 0; dx < scale; ++dx) {
+                pixels[(top + y * scale + dy) * size + left + x * scale + dx] = color;
+            }
+        }
+    };
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < columns; ++x) {
+            if ((y != 0 && y != 6) || (x != 0 && x != columns - 1)) {
+                block(x, y, 0xff172c46);
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        for (int y = 0; y < 5; ++y) {
+            for (int x = 0; x < 3; ++x) {
+                if (glyphs[i][y] & (4 >> x)) {
+                    block(1 + static_cast<int>(i) * 4 + x, y + 1, 0xffffffff);
+                }
+            }
+        }
+    }
+}
+
+HICON CreateSwitcherIcon(int size, SwitcherState state, unsigned pauseMinutes, Layout layout) {
+    HICON base = LoadBaseSwitcherIcon(size);
+    if (!base || (state == SwitcherState::Enabled && layout == Layout::Other) || size <= 0) {
+        return base;
+    }
+    ICONINFO original{};
+    if (!GetIconInfo(base, &original)) {
+        return base;
+    }
+    HICON modified = nullptr;
+    if (HDC dc = GetDC(nullptr)) {
+        BITMAPINFO bitmap{};
+        bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
+        bitmap.bmiHeader.biWidth = size;
+        bitmap.bmiHeader.biHeight = -size;
+        bitmap.bmiHeader.biPlanes = 1;
+        bitmap.bmiHeader.biBitCount = 32;
+        bitmap.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP color = CreateDIBSection(dc, &bitmap, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (color && original.hbmColor &&
+            GetDIBits(dc, original.hbmColor, 0, size, bits, &bitmap, DIB_RGB_COLORS) == size) {
+            auto* pixels = static_cast<DWORD*>(bits);
+            if (state != SwitcherState::Disabled) {
+                PaintTrayBadge(pixels, size, state, pauseMinutes, layout);
+            } else {
+                for (int i = 0; i < size * size; ++i) {
+                    const DWORD pixel = pixels[i];
+                    const int blue = pixel & 0xff;
+                    const int green = (pixel >> 8) & 0xff;
+                    const int red = (pixel >> 16) & 0xff;
+                    if (blue > red) {
+                        const int delta = blue - red;
+                        pixels[i] = (pixel & 0xff000000) | (blue << 16) |
+                                    (std::max(red, green - delta / 3) << 8) | (red + delta / 4);
+                    }
+                }
+            }
+            ICONINFO styled = original;
+            styled.hbmColor = color;
+            modified = CreateIconIndirect(&styled);
+        }
+        if (color) {
+            DeleteObject(color);
+        }
+        ReleaseDC(nullptr, dc);
+    }
+    if (original.hbmColor) {
+        DeleteObject(original.hbmColor);
+    }
+    if (original.hbmMask) {
+        DeleteObject(original.hbmMask);
+    }
+    if (modified) {
+        DestroyIcon(base);
+        return modified;
+    }
+    return base;
 }
 }  // namespace
 
