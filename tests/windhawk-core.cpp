@@ -313,17 +313,26 @@ int main() {
         const auto pausedIcon = TrayPixels(size, SwitcherState::Paused);
         const auto azertyIcon = TrayPixels(size, SwitcherState::Enabled, Layout::Azerty);
         const auto russianIcon = TrayPixels(size, SwitcherState::Enabled, Layout::Russian);
-        const bool sameOutline = pausedIcon.size() == size * size && pausedIcon.size() == baseIcon.size() &&
-            std::equal(pausedIcon.begin(), pausedIcon.end(), baseIcon.begin(), [](DWORD paused, DWORD base) {
-                return (paused >> 24) == (base >> 24);
+        const auto pausedAzerty = TrayPixels(size, SwitcherState::Paused, Layout::Azerty);
+        const auto pausedRussian = TrayPixels(size, SwitcherState::Paused, Layout::Russian);
+        const auto checkPausedColors = [&](const std::vector<DWORD>& paused, const std::vector<DWORD>& active) {
+            const bool sameOutline = paused.size() == size * size && paused.size() == active.size() &&
+                std::equal(paused.begin(), paused.end(), active.begin(), [](DWORD pausedPixel, DWORD activePixel) {
+                    return (pausedPixel >> 24) == (activePixel >> 24);
+                });
+            const DWORD pauseBackground = sameOutline ? paused[(size / 6) * size + size / 2] : 0;
+            const bool darkLetters = std::any_of(paused.begin(), paused.end(), [](DWORD pixel) {
+                return (pixel >> 24) >= 230 && ((pixel >> 16) & 0xff) < 60 && ((pixel >> 8) & 0xff) < 80;
             });
-        const DWORD pauseBackground = sameOutline ? pausedIcon[(size / 6) * size + size / 2] : 0;
-        const bool darkLetters = std::any_of(pausedIcon.begin(), pausedIcon.end(), [](DWORD pixel) {
-            return (pixel >> 24) >= 230 && ((pixel >> 16) & 0xff) < 60 && ((pixel >> 8) & 0xff) < 80;
-        });
-        check(sameOutline && ((pauseBackground >> 16) & 0xff) > 225 &&
-                  ((pauseBackground >> 8) & 0xff) > 170 && (pauseBackground & 0xff) < 65 && darkLetters,
-              "paused icon is yellow with dark lettering and retains its silhouette");
+            check(sameOutline && ((pauseBackground >> 16) & 0xff) > 225 &&
+                      ((pauseBackground >> 8) & 0xff) > 170 && (pauseBackground & 0xff) < 65 && darkLetters,
+                  "paused icon is yellow with dark lettering and retains its silhouette");
+        };
+        checkPausedColors(pausedIcon, baseIcon);
+        checkPausedColors(pausedAzerty, azertyIcon);
+        checkPausedColors(pausedRussian, russianIcon);
+        check(pausedAzerty != pausedRussian && pausedAzerty != pausedIcon && pausedRussian != pausedIcon,
+              "paused icons distinguish AZERTY, Russian and other layouts");
         check(azertyIcon != russianIcon, "layout icons have distinct letterforms");
         for (const auto* icon : {&azertyIcon, &russianIcon}) {
             const bool dimensions = icon->size() == size * size && baseIcon.size() == icon->size();
@@ -351,11 +360,9 @@ int main() {
                       whiteInk && smoothEdges && inkCentered,
                   "rounded layout letters are antialiased inside a matching silhouette");
         }
-        check(TrayPixels(size, SwitcherState::Paused, Layout::Russian) == pausedIcon &&
-                  TrayPixels(size, SwitcherState::Paused, Layout::Azerty) == pausedIcon &&
-                  TrayPixels(size, SwitcherState::Disabled, Layout::Russian) ==
+        check(TrayPixels(size, SwitcherState::Disabled, Layout::Russian) ==
                   TrayPixels(size, SwitcherState::Disabled, Layout::Azerty),
-              "pause and disabled appearance take priority over the layout letters");
+              "disabled appearance takes priority over the layout letters");
     }
 
     if (failures == 0) {
