@@ -1,0 +1,1834 @@
+// ==WindhawkMod==
+// @id              fr-ru-switcher
+// @name            FR-RU Switcher
+// @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
+// @version         0.1.3
+// @include         windhawk-mod.exe
+// @architecture    x86-64
+// @compilerOptions -luser32
+// ==/WindhawkMod==
+
+// ==WindhawkModReadme==
+/*
+После пробела известное слово в неверной раскладке исправляется, а язык ввода
+переключается. Французские и английские слова вместе распознаются на AZERTY,
+а русские — на ЙЦУКЕН. При возврате на AZERTY мод выбирает последний её профиль
+Windows (FR или ENG), если он уже использовался. Одно нажатие Caps Lock меняет регистр. Два нажатия за 300 мс
+возвращают регистр и исправляют последнее набранное слово даже вне словаря.
+После движения курсора или смены поля начните набирать слово заново.
+
+Чтобы добавить свои слова, откройте настройки мода, укажите слова в правильной
+раскладке в поле нужного языка и сохраните настройки. Слова можно разделять
+пробелами, запятыми и точками с запятой. Автозамена работает для слов от 3 до 64 символов.
+
+Исправление обрабатывается локально. Мод не пишет историю ввода и не использует
+буфер обмена. Закройте версию AutoHotkey перед включением мода.
+
+Частотные списки основаны на [wordfreq 3.1.1](https://pypi.org/project/wordfreq/3.1.1/)
+от Robyn Speer (Copyright 2022). Данные отфильтрованы и объединены для мода
+под лицензией [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+[Исходные атрибуции](https://github.com/rspeer/wordfreq/blob/master/NOTICE.md).
+*/
+// ==/WindhawkModReadme==
+
+// ==WindhawkModSettings==
+/*
+- autoCorrect: true
+  $name: Автозамена по пробелу
+- customFrenchWords: ""
+  $name: Свои французские и английские слова
+  $description: Введите слова через пробел или запятую (например, résidence workflow).
+- customRussianWords: ""
+  $name: Свои русские слова
+  $description: Введите правильные слова через пробел или запятую (например, проект расписание).
+- excludedApps: ""
+  $name: Дополнительные исключения
+  $description: Имена процессов с .exe через пробел (например, notepad.exe).
+*/
+// ==/WindhawkModSettings==
+
+#include <windows.h>
+#include <windhawk_tool_mod.h>
+
+#include <cwchar>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+
+constexpr std::wstring_view kFrenchWords =
+    L"bonjour bonsoir salut merci beaucoup cordialement bien très tres bonne journée journee "
+    L"soirée soiree demain souvent hier matin après apres midi semaine mois année annee avec "
+    L"sans pour dans vous nous votre vos notre nos leurs mon mes son ses elle ils elles tout "
+    L"tous toute toutes qui que quoi quand comment pourquoi parce alors donc mais aussi encore "
+    L"déjà deja maintenant peux peut pouvez pourrais pourriez serait sera suis avez avons êtes "
+    L"etes sont faire fait aller vais viens venir voir envoyer envoyé joindre joint pièce piece "
+    L"pièces pieces document documents facture factures paiement règlement reglement virement "
+    L"reçu recu loyer bail bureau travaux maison location locataire rendez message réponse "
+    L"reponse retour confirmer confirmation possible disponible téléphone telephone mail adresse "
+    L"demande information informations suite avance plaisir bientôt bientot amicalement désolé "
+    L"desole accord parfait super bienvenu bienvenue madame monsieur chers chère cher petit "
+    L"poney groupe immobilier banque date heure besoin temps prendre avoir être etre faut "
+    L"souhaite vacances weekend famille enfants école ecole concernant reste disposition "
+    L"remercie rapidement ensemble toujours vraiment uniquement rien depuis chacun chaque autre "
+    L"autres cette cela voici voilà voila pensez sauf jamais problème probleme question photo "
+    L"photos dossier contrat assurance montant euros charges taxe foncière oui non pas plus "
+    L"moins quelques jours fin début debut prochain prochaine lundi mardi mercredi jeudi "
+    L"vendredi samedi dimanche";
+constexpr std::wstring_view kRussianWords =
+    L"привет здравствуй здравствуйте добрый доброе утро день вечер ночи спасибо большое "
+    L"пожалуйста давай давайте хорошо отлично супер понятно ладно конечно пока как дела что "
+    L"почему когда где кто это этот здесь меня мне тебе тебя вас вам нас мой моя твой наш все "
+    L"ещё уже сейчас сегодня завтра вчера потом скоро можно нужно надо есть будет буду было был "
+    L"если или для чтобы так вот только тоже очень просто может можешь сделать делать найти "
+    L"посмотреть проверить скажи подскажи помоги напиши написать отправить пришли пришлите "
+    L"сообщение письмо ответ вопрос время неделя месяц год деньги счёт счет оплата дом квартира "
+    L"работа работает работаете нет приветствую правильно неплохо всегда иногда ничего раз хочу "
+    L"хотел думаю знаю понимаю понял посмотри проверь файл программа приложение язык русский "
+    L"французский раскладка клавиатура переключение переключить слово слова текст автоматически "
+    L"автоматическое замена вариант другой такая такой вообще слушай всем друзья доброго утра "
+    L"вечера дня вечером утром сколько стоит договор аренда аренды банк документы адрес телефон "
+    L"фото дальше тогда действительно через сразу после перед потому значит лучше классно "
+    L"прекрасно здорово встреча понедельник вторник среда четверг пятница суббота воскресенье";
+
+constexpr size_t kMaxWord = 64;
+constexpr size_t kMaxSpaces = 16;
+constexpr ULONG_PTR kOwnInput = 0x46525553;
+constexpr DWORD kDoublePressMs = 300;
+
+enum class Layout { Other, Azerty, Russian };
+
+struct Target {
+    HWND foreground = nullptr;
+    HWND focus = nullptr;
+    DWORD thread = 0;
+    HKL hkl = nullptr;
+    bool operator==(const Target&) const = default;
+};
+
+struct Word {
+    std::wstring typed;
+    std::wstring converted;
+    size_t spaces = 0;
+    bool incomplete = false;
+
+    void Clear() {
+        typed.clear();
+        converted.clear();
+        spaces = 0;
+        incomplete = false;
+    }
+};
+
+using Dictionary = std::unordered_set<std::wstring>;
+constexpr std::wstring_view kWhitespace = L" \t\r\n\v\f";
+constexpr std::wstring_view kCustomWordSeparators = L" \t\r\n\v\f,;";
+Dictionary latinWords, russianWords, excludedApps;
+HKL frenchHkl, russianHkl, lastAzertyHkl;
+bool autoCorrect;
+Target target;
+Word word;
+bool excluded;
+bool capsDown, capsOn, firstCapsPress, correctOnCapsRelease;
+DWORD firstCapsTime;
+HHOOK keyboardHook, mouseHook;
+HANDLE worker, ready, stop;
+
+std::wstring Lower(std::wstring text) {
+    if (!text.empty()) {
+        CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
+    }
+    return text;
+}
+
+void AddWords(Dictionary& words, std::wstring_view list,
+              std::wstring_view separators = kWhitespace) {
+    size_t start = list.find_first_not_of(separators);
+    while (start != std::wstring_view::npos) {
+        const size_t end = list.find_first_of(separators, start);
+        words.insert(Lower(std::wstring(list.substr(start, end - start))));
+        start = list.find_first_not_of(separators, end);
+    }
+}
+
+Dictionary ReadWords(std::wstring_view list) {
+    Dictionary words;
+    AddWords(words, list);
+    return words;
+}
+
+void AddFrequencyWords(Dictionary& latin, Dictionary& russian);
+
+std::wstring ReadTextSetting(const wchar_t* name) {
+    const wchar_t* setting = Wh_GetStringSetting(name);
+    if (!setting) {
+        return {};
+    }
+    std::wstring text(setting);
+    Wh_FreeStringSetting(setting);
+    return text;
+}
+
+Layout IdentifyLayout(HKL hkl) {
+    if (!hkl) {
+        return Layout::Other;
+    }
+    const auto id = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(hkl));
+    if (hkl == frenchHkl || id == 0x040C0409) {
+        return Layout::Azerty;
+    }
+    if (hkl == russianHkl) {
+        return Layout::Russian;
+    }
+    return Layout::Other;
+}
+
+Target CurrentTarget() {
+    Target result;
+    result.foreground = GetForegroundWindow();
+    if (!result.foreground) {
+        return {};
+    }
+    DWORD thread = GetWindowThreadProcessId(result.foreground, nullptr);
+    GUITHREADINFO info{sizeof(info)};
+    if (!thread || !GetGUIThreadInfo(thread, &info) || !info.hwndFocus ||
+        (info.flags & (GUI_INMENUMODE | GUI_SYSTEMMENUMODE | GUI_POPUPMENUMODE))) {
+        return {};
+    }
+    result.focus = info.hwndFocus;
+    result.thread = GetWindowThreadProcessId(result.focus, nullptr);
+    if (!result.thread) {
+        return {};
+    }
+    result.hkl = GetKeyboardLayout(result.thread);
+    return result;
+}
+
+bool ExcludedName(std::wstring_view name) {
+    return name.starts_with(L"enpass") || name.starts_with(L"keepass") ||
+           name == L"credentialuibroker.exe" || name == L"logonui.exe" ||
+           name == L"bitwarden.exe" || name == L"1password.exe" ||
+           name == L"protonpass.exe" || excludedApps.contains(std::wstring(name));
+}
+
+bool ExcludedWindow(HWND window) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) {
+        return true;
+    }
+    wchar_t path[32768];
+    DWORD size = static_cast<DWORD>(std::size(path));
+    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &size);
+    CloseHandle(process);
+    if (!ok) {
+        return true;
+    }
+    const wchar_t* name = wcsrchr(path, L'\\');
+    return ExcludedName(Lower(name ? name + 1 : path));
+}
+
+bool PasswordEdit(HWND focus) {
+    wchar_t cls[64]{};
+    GetClassNameW(focus, cls, static_cast<int>(std::size(cls)));
+    std::wstring name = Lower(cls);
+    return (name == L"edit" || name.starts_with(L"richedit")) &&
+           (GetWindowLongPtrW(focus, GWL_STYLE) & ES_PASSWORD);
+}
+
+bool UpdateTarget() {
+    const Target current = CurrentTarget();
+    if (!(current == target)) {
+        word.Clear();
+        if (current.foreground != target.foreground || current.focus != target.focus) {
+            firstCapsPress = false;
+            excluded = !current.focus || ExcludedWindow(current.foreground) ||
+                       (current.focus != current.foreground && ExcludedWindow(current.focus));
+        }
+        target = current;
+    }
+    if (!target.focus || excluded || PasswordEdit(target.focus) ||
+        IdentifyLayout(target.hkl) == Layout::Other) {
+        word.Clear();
+        return false;
+    }
+    if (IdentifyLayout(target.hkl) == Layout::Azerty) {
+        lastAzertyHkl = target.hkl;
+    }
+    return true;
+}
+
+wchar_t KeyChar(UINT scan, UINT vk, HKL hkl, bool shifted, bool caps) {
+    BYTE state[256]{};
+    if (shifted) {
+        state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    }
+    state[VK_CAPITAL] = caps ? 1 : 0;
+    wchar_t output[8]{};
+    int count = ToUnicodeEx(vk, scan, state, output, static_cast<int>(std::size(output)), 4, hkl);
+    return count == 1 && output[0] >= L' ' ? output[0] : 0;
+}
+
+HKL OtherLayout(Layout layout) {
+    if (layout == Layout::Azerty) {
+        return russianHkl;
+    }
+    return lastAzertyHkl ? lastAzertyHkl : frenchHkl;
+}
+
+bool IsKnownCorrection(const Word& candidate, Layout source) {
+    const auto& from = source == Layout::Azerty ? latinWords : russianWords;
+    const auto& to = source == Layout::Azerty ? russianWords : latinWords;
+    return !candidate.incomplete && candidate.typed.size() >= 3 &&
+           !from.contains(Lower(candidate.typed)) && to.contains(Lower(candidate.converted));
+}
+
+void AppendKey(Word& candidate, UINT scan, wchar_t typed, HKL other, bool shifted, bool caps) {
+    const UINT otherVk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, other);
+    const wchar_t converted = KeyChar(scan, otherVk, other, shifted, caps);
+    candidate.typed.push_back(typed);
+    candidate.converted.push_back(converted ? converted : typed);
+}
+
+bool RequestLayout(const Target& original, HKL desired) {
+    // Дождаться обработки запроса перед отправкой замены, пока следующая
+    // физическая клавиша ещё не прошла через тот же hook.
+    DWORD_PTR ignored = 0;
+    SendMessageTimeoutW(original.focus, WM_INPUTLANGCHANGEREQUEST, 0,
+                        reinterpret_cast<LPARAM>(desired), SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                        25, &ignored);
+    Target current = CurrentTarget();
+    if (current.focus == original.focus && current.hkl != desired &&
+        original.foreground != original.focus) {
+        SendMessageTimeoutW(original.foreground, WM_INPUTLANGCHANGEREQUEST, 0,
+                            reinterpret_cast<LPARAM>(desired), SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                            25, &ignored);
+        current = CurrentTarget();
+    }
+    return current.focus == original.focus && current.foreground == original.foreground &&
+           current.hkl == desired;
+}
+
+std::vector<INPUT> ReplacementKeys(const Word& candidate, HKL layout, bool caps, bool afterSpace) {
+    const size_t spaces = candidate.spaces + (afterSpace ? 1 : 0);
+    std::vector<INPUT> input;
+    input.reserve(2 * (candidate.typed.size() + candidate.spaces +
+                       2 * candidate.converted.size() + spaces));
+    auto addEvent = [&](WORD vk, WORD scan, DWORD flags) {
+        INPUT event{};
+        event.type = INPUT_KEYBOARD;
+        event.ki = {vk, scan, flags, 0, kOwnInput};
+        input.push_back(event);
+    };
+    for (size_t i = 0; i < candidate.typed.size() + candidate.spaces; ++i) {
+        addEvent(VK_BACK, 0, 0);
+        addEvent(VK_BACK, 0, KEYEVENTF_KEYUP);
+    }
+    // Notepad может исказить серию VK_PACKET. В новой раскладке
+    // отправляем физические клавиши и даём Windows получить символы.
+    bool shiftDown = false;
+    for (wchar_t ch : candidate.converted) {
+        const SHORT key = VkKeyScanExW(ch, layout);
+        if (key == -1) {
+            return {};
+        }
+        const UINT vk = LOBYTE(key);
+        const UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout);
+        if (!scan || (HIBYTE(scan) != 0 && HIBYTE(scan) != 0xE0)) {
+            return {};
+        }
+        bool shifted = shiftDown;
+        if (KeyChar(LOBYTE(scan), vk, layout, shifted, caps) != ch) {
+            shifted = !shifted;
+            if (KeyChar(LOBYTE(scan), vk, layout, shifted, caps) != ch) {
+                return {};
+            }
+        }
+        if (shifted != shiftDown) {
+            addEvent(VK_LSHIFT, 0, shifted ? 0 : KEYEVENTF_KEYUP);
+            shiftDown = shifted;
+        }
+        const DWORD flags = KEYEVENTF_SCANCODE | (HIBYTE(scan) == 0xE0 ? KEYEVENTF_EXTENDEDKEY : 0);
+        addEvent(0, LOBYTE(scan), flags);
+        addEvent(0, LOBYTE(scan), flags | KEYEVENTF_KEYUP);
+    }
+    if (shiftDown) {
+        addEvent(VK_LSHIFT, 0, KEYEVENTF_KEYUP);
+    }
+    for (size_t i = 0; i < spaces; ++i) {
+        addEvent(VK_SPACE, 0, 0);
+        addEvent(VK_SPACE, 0, KEYEVENTF_KEYUP);
+    }
+    return input;
+}
+
+bool Replace(bool afterSpace) {
+    if (word.incomplete || word.typed.empty() || word.typed == word.converted ||
+        !(CurrentTarget() == target) || PasswordEdit(target.focus)) {
+        return false;
+    }
+    const Target original = target;
+    const HKL layout = OtherLayout(IdentifyLayout(original.hkl));
+    auto input = ReplacementKeys(word, layout, capsOn, afterSpace);
+    if (input.empty() || !RequestLayout(original, layout)) {
+        return false;
+    }
+    Target changed = original;
+    changed.hkl = layout;
+    if (!(CurrentTarget() == changed) || PasswordEdit(changed.focus)) {
+        return false;
+    }
+
+    const UINT count = static_cast<UINT>(input.size());
+    const UINT sent = SendInput(count, input.data(), sizeof(INPUT));
+    if (sent != count) {
+        word.Clear();
+        if (sent == 0 && CurrentTarget().focus == original.focus) {
+            RequestLayout(original, original.hkl);
+        }
+        return sent != 0;
+    }
+    target.hkl = layout;
+    word.typed.swap(word.converted);
+    word.spaces += afterSpace ? 1 : 0;
+    return true;
+}
+
+bool IsDown(int vk) {
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+bool ProcessKey(const KBDLLHOOKSTRUCT& key, bool down) {
+    if (key.dwExtraInfo == kOwnInput) {
+        return false;
+    }
+    const UINT vk = key.vkCode;
+    if (vk == VK_CAPITAL) {
+        if (!down) {
+            capsDown = false;
+            if (correctOnCapsRelease) {
+                correctOnCapsRelease = false;
+                // Второй Caps Lock уже восстановил состояние до отправки букв.
+                if (UpdateTarget() && !IsDown(VK_SHIFT) && !IsDown(VK_CONTROL) &&
+                    !IsDown(VK_MENU) && !IsDown(VK_LWIN) && !IsDown(VK_RWIN)) {
+                    Replace(false);
+                }
+            }
+            return false;
+        }
+        if (capsDown) {
+            return true;
+        }
+        capsDown = true;
+        capsOn = !capsOn;
+        if (UpdateTarget()) {
+            if (firstCapsPress && key.time - firstCapsTime <= kDoublePressMs) {
+                firstCapsPress = false;
+                correctOnCapsRelease = true;
+            } else {
+                firstCapsPress = true;
+                firstCapsTime = key.time;
+            }
+        }
+        return false;
+    }
+    if (down) {
+        correctOnCapsRelease = false;
+    }
+    if (!down || vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+        return false;
+    }
+    if (!UpdateTarget()) {
+        return false;
+    }
+    if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+        vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+        vk == VK_LWIN || vk == VK_RWIN || IsDown(VK_CONTROL) ||
+        IsDown(VK_MENU) || IsDown(VK_LWIN) || IsDown(VK_RWIN)) {
+        word.Clear();
+        return false;
+    }
+    const bool shifted = IsDown(VK_SHIFT);
+    const Layout source = IdentifyLayout(target.hkl);
+    if (vk == VK_SPACE) {
+        if (word.spaces == 0 && !shifted && autoCorrect && IsKnownCorrection(word, source) &&
+            Replace(true)) {
+            return true;
+        }
+        if (word.incomplete || word.spaces >= kMaxSpaces) {
+            word.Clear();
+        } else if (!word.typed.empty()) {
+            ++word.spaces;
+        }
+        return false;
+    }
+    if (vk == VK_BACK) {
+        if (word.spaces) {
+            --word.spaces;
+        } else if (!word.typed.empty()) {
+            word.typed.pop_back();
+            word.converted.pop_back();
+        } else {
+            word.incomplete = true;
+        }
+        return false;
+    }
+
+    const wchar_t typed = KeyChar(key.scanCode, vk, target.hkl, shifted, capsOn);
+    if (!typed) {
+        word.Clear();
+        if (vk != VK_RETURN && vk != VK_TAB && vk != VK_ESCAPE) {
+            word.incomplete = true;
+        }
+        return false;
+    }
+    if (word.spaces) {
+        word.Clear();
+    }
+    if (word.typed.size() == kMaxWord) {
+        word.incomplete = true;
+    }
+    if (!word.incomplete) {
+        AppendKey(word, key.scanCode, typed, OtherLayout(source), shifted, capsOn);
+    }
+    return false;
+}
+
+LRESULT CALLBACK KeyboardProc(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && ProcessKey(*reinterpret_cast<KBDLLHOOKSTRUCT*>(data),
+                                      message == WM_KEYDOWN || message == WM_SYSKEYDOWN)) {
+        return 1;
+    }
+    return CallNextHookEx(nullptr, code, message, data);
+}
+
+LRESULT CALLBACK MouseProc(int code, WPARAM message, LPARAM data) {
+    if (code == HC_ACTION && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+                              message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN)) {
+        word.Clear();
+        firstCapsPress = false;
+        correctOnCapsRelease = false;
+    }
+    return CallNextHookEx(nullptr, code, message, data);
+}
+
+DWORD WINAPI RunSwitcher(void*) {
+    frenchHkl = LoadKeyboardLayoutW(L"0000040C", 0);
+    russianHkl = LoadKeyboardLayoutW(L"00000419", 0);
+    if (frenchHkl && russianHkl) {
+        capsOn = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        HMODULE module = windhawk_tool_mod::GetCurrentModuleHandle();
+        keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, module, 0);
+        mouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, module, 0);
+    }
+    SetEvent(ready);
+    if (keyboardHook && mouseHook) {
+        while (MsgWaitForMultipleObjects(1, &stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    if (mouseHook) {
+        UnhookWindowsHookEx(mouseHook);
+    }
+    if (keyboardHook) {
+        UnhookWindowsHookEx(keyboardHook);
+    }
+    return 0;
+}
+
+}  // namespace
+
+void WhTool_ModUninit() {
+    if (worker) {
+        SetEvent(stop);
+        WaitForSingleObject(worker, INFINITE);
+        CloseHandle(worker);
+        worker = nullptr;
+    }
+    if (ready) {
+        CloseHandle(ready);
+        ready = nullptr;
+    }
+    if (stop) {
+        CloseHandle(stop);
+        stop = nullptr;
+    }
+}
+
+BOOL WhTool_ModInit() {
+    latinWords = ReadWords(kFrenchWords);
+    russianWords = ReadWords(kRussianWords);
+    AddFrequencyWords(latinWords, russianWords);
+    // Сохраняем ключ настройки, чтобы не потерять уже добавленные слова.
+    AddWords(latinWords, ReadTextSetting(L"customFrenchWords"), kCustomWordSeparators);
+    AddWords(russianWords, ReadTextSetting(L"customRussianWords"), kCustomWordSeparators);
+    autoCorrect = Wh_GetIntSetting(L"autoCorrect") != 0;
+    excludedApps = ReadWords(ReadTextSetting(L"excludedApps"));
+    ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ready && stop) {
+        worker = CreateThread(nullptr, 0, RunSwitcher, nullptr, 0, nullptr);
+    }
+    if (!worker || WaitForSingleObject(ready, 5000) != WAIT_OBJECT_0 ||
+        !keyboardHook || !mouseHook) {
+        WhTool_ModUninit();
+        Wh_Log(L"Could not initialize FR-RU Switcher layouts or input hooks");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void WhTool_ModSettingsChanged(BOOL* reload) {
+    *reload = TRUE;
+}
+
+// BEGIN GENERATED FREQUENCY WORDS
+namespace {
+// Derived data from wordfreq 3.1.1, Copyright 2022 Robyn Speer.
+// CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+// Attribution: https://github.com/rspeer/wordfreq/blob/master/NOTICE.md
+void AddFrequencyWords(Dictionary& latin, Dictionary& russian) {
+    latin.reserve(latin.size() + 9297);
+    russian.reserve(russian.size() + 5000);
+    AddWords(latin, LR"(
+les est des que pas une pour dans qui sur par plus
+avec mais vous elle son sont tout fait nous comme être bien
+ils cette faire aux même ont était été mon ses lui aussi
+peut deux leur moi ces quand après suis très tous sans avoir
+non encore alors avait entre temps ans autres dit peu autre france
+rien dire monde fois faut toujours voir bon contre votre avant depuis
+donc notre sous jamais vie moins dont toi déjà quoi soit trop
+leurs ton toute chez gens juste oui vraiment ainsi grand pays français
+mes beaucoup jour quelques comment premier sera nos parce personne cela trois
+homme ici paris toutes cas chose doit partie car mal première bonne
+fin mieux pendant petit puis année cet ceux elles moment place plusieurs
+pourquoi ville jours mois vers histoire mort sais années fais nouveau nouvelle
+part travail aujourd'hui compte merci prendre veut état aller cours peux politique
+reste veux vos celui chaque grande personnes femme nom prix également point
+seul vais eux lieu lors vrai droit selon coup mettre serait pense
+quelque tant avais groupe maintenant maison saint tête étaient aime aurait avons
+enfants famille parler suite assez besoin demande genre savoir société trouve celle
+côté passe pouvoir question raison sens ailleurs avez certains devant dis jeu
+soir souvent effet général jean jusqu'à partir surtout équipe choses dernier enfin
+font nombre parle porte seulement site eau ensemble hommes petite femmes mère
+passer près quel quelqu'un tes vois aucun loi parti pris père rapport
+dès peuvent trouver autant face fille fut gouvernement gros guerre niveau passé
+pourrait quatre semaine service seule accord article donne donner ligne problème président
+vient cause crois dieu début exemple fils jeune mis système air aucune
+bas centre façon heure heures loin possible projet conseil dernière idée notamment
+nuit vont étais argent tour vue êtes aura dessus film meilleur corps
+ensuite forme haut plutôt the arrive avaient chef europe fort public tard
+ayant main terre titre matin mise plan saison sait type afin aide
+belle choix française long minutes retour situation sommes vite yeux amour base
+journée nord devrait donné etc grâce moyen ordre prend école étant but
+cinq manière mars pierre québec semble sujet truc agit enfant ministre nouvelles
+parfois quelle rue sud super sûr unis vidéo amis art beau compris
+gauche livre musique région entreprise jeunes longtemps match permet simple voilà voit
+chambre deuxième importe juin lorsque mai peur plein police septembre sécurité série
+ancien anglais certaines grands important jouer membres merde parmi peine presque services
+tellement époque allez doute force lire marché mot points recherche santé seront
+train voix écrit affaires autour avis cependant développement faites hier juillet millions
+nationale nombreux parents propre rendre vivre droite environ fond mec mesure ouais
+pourtant trouvé abord affaire envie gars laquelle nouveaux octobre pouvez siècle sortir
+terme viens voiture ait avril droits françois frère janvier jeux population questions
+roi venir action club culture cœur difficile existe laisse malgré milieu produit
+programme propos route états derrière direction doivent emploi feu marche mots mêmes
+période tel âge armée bois chance confiance croire date dix décembre laisser
+manque mode novembre petits plaisir produits rencontre résultats six vas août aurais
+blanc canada classe commence comprendre demain demander formation liste photo rôle attention
+bout conditions esprit espère garde internet intérieur intérêt mouvement noir origine présente
+regarde rouge sortie auteur bonjour février justice langue meilleure met occasion offre
+perdu politiques qualité risque scène sinon travaux voici appelle cadre changer entreprises
+grandes libre premiers production semaines vieux connais facile image lien mer photos
+pire rester sauf source troisième aider ami campagne coupe cour durant faisait
+objet partout plupart problèmes seconde valeur étude études chacun cher devient données
+etat hein hors joue lequel montre national particulier penser poste présent publique
+réponse réseau salle texte veulent appel celles certain contrôle dois message position
+république succès économique activité américain association carte chercher connu création devenir euros
+expérience filles fonction impression louis nature putain simplement travers allemagne annonce arrêter
+bientôt chemin demi différents directeur espace liberté mariage new organisation passage présence
+sein sort zone économie bureau compagnie entrée mains moyenne pied presse prise
+réalité social sorte université utiliser œuvre accès commission différentes dimanche départ générale
+lit marie mauvais numéro puisque regarder soient soleil taux travailler voie acheter
+afrique attendre bras charge finalement fini haute manger marque moyens perdre pièces
+pratique sociale victoire vérité ben cherche communauté domaine idées monsieur nombreuses payer
+peuple proche publié quant reçu répondre suivre administration auprès code demandé entendu
+faisant gagner honneur journal matière ouest permis rapidement retrouver résultat sept soirée
+sol sport téléphone version and armes arriver arrivée coeur construction devoir double
+information jusqu'au midi mission moitié page particulièrement pièce pourra prochaine prêt rend
+technique union voyage énergie éviter arrête articles bord combien continue contraire courant
+derniers devait entendre faits faute fera finale heureux impossible joueur longue nécessaire
+paul porter pouvait samedi sang second style sérieux terrain villes église comprends
+créer décision défense désormais frais hôtel instant livres majorité modèle obtenir outre
+paix puisse rappelle solution tandis actuellement assemblée bande commencé commune comprend contrat
+faux forces groupes international morts note suffit total tôt vol voulu éléments
+avenir bons critique dehors dernières devenu directement discours dur explique forte fête
+informations joueurs maître personnel petites premières preuve prison propose vendredi éducation adresse
+apprendre attaque avance ceci court dos endroit essayer exactement grave huit lumière
+meilleurs médias retrouve régime toutefois activités arrière bonnes commencer commerce complètement faite
+films grosse habitants michel montrer physique quartier rendez telle territoire unique vente
+via vis appelé arrivé changement concernant connaître cul européenne lettre lieux lyon
+parole pieds principe prochain projets radio relations règles table vaut édition élections
+analyse arrêté assurer carrière chine commun couleur disent durée erreur espèce faible
+importante large lundi mauvaise membre ministère montréal neuf objectif pro probablement relation
+rendu respect responsable secteur soutien tomber utilisé vacances actions allait américaine change
+con concours couple course différence décidé fonds fou gestion juge mesures mme
+mètres normal ouverture poids réussi sert sociaux suivant suivi taille viennent village
+visite voulait voulez absolument
+)");
+    AddWords(latin, LR"(
+bref ciel clair combat comité continuer dirait fallait mémoire ouvert protection revenir
+signe suisse tenir tient trucs york album ancienne anti attend bah cinéma
+crise david espagne expliquer garder généralement historique industrie maladie militaire mondiale médecin
+permettre philippe prends russie soi tiens valeurs vote vouloir écoute île animaux
+application banque chanson département environnement ferme final internationale macron maire opération parc
+parties pleine pose raisons seigneur sorti traitement visage véritable écrire anciens avion
+calme chien cool enquête envoyer facebook images italie ligue limite parfait port
+professeur seuls transport vitesse étranger américains charles cheveux dollars dossier hiver hôpital
+importance joué lutte marine ouvrir pression puissance religion stade théâtre volonté vraie
+élèves évolution adore belgique camp drôle débat etats john oublier pauvre propres
+regard représente revient rêve science souhaite touche travaille utilisation voulais étudiants absence
+amérique angleterre blanche capable changé cité clients connaissance coups delà end habitude
+jacques poser principal publics royaume russe référence sciences secret tombe top totalement
+usage week émission auraient beaux chaîne chinois classique comptes concerne contact créé
+dame direct divers effets envers expression facilement fer fil froid frères futur
+gaz lignes malade nouvel pareil parlé privé procès rapide réseaux réunion révolution
+tableau tendance vingt vit atteint boulot bébé choisi communication côte familles fasse
+finir gagné goût humain lettres lois londres madame oublié parlement peau surface
+tels uniquement vendre venu victime écoles élection épisode équipes évidemment aimerais allemand
+appris arrêt avocat bonheur budget caractère certaine choisir compter connaît consommation cru
+dedans découvrir enseignement hollande laissé lendemain magnifique mari musée populaire prince province
+rentrer ressources retraite revenu sac secrétaire siège sources supérieur surprise vent acte
+bouche capacité centrale chaud contexte dessous disait extérieur faudra gueule hauteur naissance
+nicolas opposition ouvre pages processus recevoir recherches rencontrer rire réalisé salut secondes
+servir sœur utilise victimes vin actuel approche candidat capitaine capitale croit désolé
+européen faveur front marseille mérite noms noël papier portes présenter prévu regardez
+sites sociétés tribunal télé accident courage dites entrer envoyé etre festival jeudi
+journaliste meme nul perte possibilité riche régions sainte seraient serais termes tuer
+unité établissement anniversaire belles bruxelles café chat chiffres coin couleurs faudrait identité
+intéressant lance largement martin mets moindre parcours parfaitement partage partis pont protéger
+préfère remettre responsabilité scientifique somme sujets tirer titres vidéos violence voire élevé
+aimé appeler attends beauté bleu buts champ conférence cuisine côtés danger député
+foi football google intérêts lycée maisons mercredi milliards mourir objets opinion participer
+personnage places planète québécois retard savent sexe situé tenu théorie verre actuelle
+agence artiste artistes assurance autorité avions bus certainement citoyens clairement collection conscience
+content croissance célèbre davantage distance détails entier exposition extrême figure imagine influence
+lecture maman masse matchs moderne mur noire néanmoins pensée privée propriétaire propriété
+quitter quotidien risques soldats triste tué twitter vert vide âme échange élu
+énorme événements actes atteindre bizarre catégorie communes conseils contenu dommage découverte empire
+entièrement espoir existence exploitation fonctions malheureusement mardi offrir prennent religieux rome réserve
+section sent signifie sociales spectacle techniques algérie allons appareil auront britannique chargé
+château crédit disant don découvert empêcher entretien furent gagne immédiatement incroyable jeunesse
+liens machine militaires méthode naturel opérations revue rose règle salon silence sympa
+traité univers venez vice vision écran acteurs augmentation auteurs bretagne bruit classement
+conseiller docteur entend formes franchement génération héros mecs personnages pourraient raconte rappeler
+reine rejoindre ressemble roman régulièrement star structure textes tiers voitures économiques écouter
+étape ajouter avantage bataille boîte capital certes cheval client conséquences dangereux danse
+documents défendre exercice françaises institut intervention locaux logique milliers monter ouverte palais
+passant principalement proches reprendre revoir robert réaliser récemment savez sentiment soin statistiques
+statut sélection sûrement tente types vivant web zones étrangers arts baisse besoins
+candidats claude collège construire domicile efforts employés examen humaine max moteur officiel
+ouvrage partager participation patron permettant possède pourrais principaux préparer rentre revenus réduction
+réel réforme souvenir suit tenter test transports utile achat bordeaux bâtiment cerveau
+civile commentaires concept disposition députés envoie fortement humains indépendance japon justement lancer
+matériel montant nations nommé notes oublie paraît parles quatrième quitte réaction réduire
+répond sentir sourire tourner van agir alcool amie arme autrement battre cartes
+coût différent disponible fleurs iii indique intention jardin lac lorsqu'il marc minute
+mondial obligé patrimoine pensez phase publiques rare soins sois supérieure séance séries
+thomas urgence vécu you élève accepter agent agriculture allé améliorer attendant auto
+cancer championnat chasse complet complexe concert constitution déclaration développer essaie forcément gérer
+heureusement impact inscrit joie kilomètres laurent lesquels local michael métier nez obtenu
+occupe pensé prises profiter présenté revanche sauver savais scolaire spécial totale troupes
+trouvent télévision vieille événement accueil agents aimer aurai autorités bernard biens bordel
+cadeau cent chefs colère condition conduit diverses dormir dépend eaux espèces excellent
+ferait foutre hasard http importants jaune jolie jésus longueur minimum moments morte
+musulmans numérique nécessaires permettent phrase pointe porté principale professionnel proposition publication secours
+sommet systèmes électrique œil acheté acteur ajoute arabe assure augmenter bar blague
+champion chute complète compétition crime croix description devraient difficultés dure dépenses efficace
+essayé européens fiche garçon histoires interdit issue journalistes juifs mille pain paroles
+pensais perd plans pouvons pratiques quelles quels repas résistance soutenir suivante terminé
+vêtements échelle aimes appartient aéroport canal chier chiffre comte constitue contrairement défaut
+enfance estime gare glace hommage humanité info intéresse logement maximum meilleures nice
+piste plage policiers post pouvoirs procédure produire proximité précise prêts restent signé
+station stratégie telles terres tourne volume voyez égalité élus boire chômage claire
+clé comportement congrès critiques demeure discussion distribution division définition effort importantes langues
+mandat montagne médecine net noirs nourriture pape parlent phénomène portant portée précédent
+prête refuse rencontres reprise représentant répondu sale tenue toulouse œuvres amoureux animal
+appartement bateau bilan blancs cabinet cap classes considéré demandes devenue disparu donnent
+douleur décès démocratie emplois espagnol faim formule lait lancé lune marqué office
+ordres peinture printemps profit programmes rencontré restaurant retourner rues scientifiques seine température
+véhicule alain allemands andré apporter arrivent balle barre bibliothèque climat conflit difficulté
+essentiel euro exception extrêmement for forêt frontière gratuit génie henri honte invité
+islam locale menace mettent mobile mouvements occuper orange pauvres payé présentation présidentielle
+quantité race rares reconnu
+)");
+    AddWords(latin, LR"(
+réellement sarkozy solutions thème tours usine vincent aient ambiance anne annoncé aventure
+blessé central contient daniel dessin duc décide déclaré défaite empêche erreurs finances
+finit fous fédération huile inquiète israël james littérature messages min médecins métro
+nation oeuvre penses placé proposé rapports relativement rivière robe réalisation réponses salaire
+soeur toucher traduction tranquille trente vérifier écriture épreuve étoiles académie auparavant basse
+black brésil chaleur commande commentaire concurrence conduite denis discuter doigts détail essaye
+fit fruits haine heureuse humour informatique interne lesquelles légende magasin monte montré
+organisé parfaite pensent plaît postes préféré rang recours reprises retrouvé réflexion sentiments
+souvenirs tradition travailleurs veille verra vienne vive élément épouse établissements aiment alliance
+apparemment arbre aspect attendu auquel bac bel composé conception décisions engagement ennemi
+euh fonctionne fonctionnement impôt individus initiative inutile investissement maintenir maroc modèles naturelle
+objectifs papa passion pourront professionnels profil proposer préparation record remplacer respecter richard
+royal savait serai souviens sérieusement travaillé unités uns électricité apparaît avoue belge
+blog canadien centaines champs changements chapitre circulation conduire considère conversation correspond coucher
+crée devrais entends entraîneur essai financement gentil infos institutions japonais jugement limites
+marcher monnaie murs nantes neige nucléaire peter pluie pote primaire promis reconnaissance
+riches rythme syrie tue uni vélo échec amitié associations bain chances construit
+conséquence dents devons dirais doux enceinte fans laissez langage lille légèrement mange
+original pen perso philosophie plateau pouvant principales professionnelle quasi remise russes récupérer
+réduit résidence salariés semblent située talent tombé tourisme traiter venait vendu venus
+vrais étrangères apprend archives arrêtez bravo chansons commandant commercial convention couche couverture
+dispose document domaines déteste empereur fier george grosses impôts italien lever mini
+méthodes option orient patrick plantes policier promotion précis présents quitté remarque règlement
+sacré scénario signes socialiste soyez spéciale surveillance tas technologie tort tournée trou
+venue voies voisins voter véhicules étudiant affiche ajouté allemande apporte arabes arbres
+cache caisse casse centres collectif compliqué condamné consiste couper effectivement essentiellement eut
+excuse exprimer fermer hausse joli journaux judiciaire libération mairie manuel million ministres
+officielle one organisme passent passée personnalité princesse progrès prouver puissant quartiers représentants
+responsables retirer retourne reçoit réfléchir résumé suffisamment tire vaste voudrais youtube équilibre
+accepte alexandre attente cercle cesse charges chiens connue courte dette doigt douce
+douze démocratique exemples fenêtre former fournir frappe grève imaginer inde jusque meurtre
+mises mélange normalement ombre personnelle pilote plat repris san servi surpris terrible
+tres établir étage actualité agréable asie avancer avantages bienvenue bête catholique champions
+chaussures chrétiens cible city devra donnée décider décrit endroits format génial installer
+jambes lieutenant live lié locales magazine marchés nulle oeil olivier partenaire particuliers
+patients performance plainte portable portrait prenez preuves rouges routes réussir rêves score
+sors superbe tiré tournoi ventes viande vierge washington étrange antoine attitude balles
+batterie chacune christ collaboration colonel commis composition contente convaincre copine courses devez
+diffusion différente dirigeants emmanuel entière essence fondation guide immobilier impose imposer invite
+jeter joseph liés normale nécessité officiellement ouvrages poisson populations posé propriétaires reconnaître
+représentation régler simples spécialiste stage suppose tom touché usa vivent évident acquis
+actif allais automne bloc chocolat collègues confirme extrait financière fixe foule fédéral
+gay grèce guillaume hauts immense immeuble interview inverse lol longues léger machines
+maladies ordinateur outils pouvais principes précisément prépare pub pêche rarement recettes rentrée
+souci soumis sports séjour taxe transfert turquie vigueur voient voile zéro allant
+apple aurez banques billets calcul caractéristiques chevaux choc civil clés connaissent disque
+décret désir déterminer enlever entraînement expériences fabrication fermé garçons georges harry lourd
+mener micro mont morale niveaux obligation officier poche prenant prénom regardé rock
+réelle solide tentative vallée égard émissions accepté agricole appliquer attaquer autorisation bases
+circuit courir débats déclare déjeuner délai efficacité employé ennemis experts fan feuilles
+idéal individu intelligence loire luc mention mettant née offert organiser partenaires pause
+portent propositions quart remis resté ridicule réputation secondaire seules soucis studio sucre
+sénat tenté trafic utilisateurs venant violences voisin échanges électeurs étudier affirme angle
+appui attaques auras berlin big billet bière bâtiments cacher chère clubs compétences
+coupable culturel cérémonie debout disais drogue découvre détruire enfer européennes frontières gardien
+genève geste jack juger jusqu'en majeur meurt mène notion pardon participé possibles
+poursuivre pousse raconter relève règne récit salles sommeil suicide tome traces tâche
+ultra établi accueillir alpes associé atelier automobile charte christian cinquième circonstances communautés
+connaissances conserver deviennent donnant définitivement démarche foot gouverneur gratuitement incendie interprétation journées
+juges julien juridique leader love luxe man manifestation manifestations marques moral multiples
+municipal noter parlant particulière plait positif procureur prof pré pétrole repose show
+simon siècles strasbourg suivantes traite utilisés vague abus active aise anciennes appareils
+bat citoyen commissaire compagnies convient coopération degré disponibles dite drapeau détruit eric
+essais franc fuite gamme institution invités lunettes messieurs mine moscou news obligatoire
+paradis potentiel pousser remarqué repos reprend royale sec semblait sondage standard trouvait
+trésor électronique évidence alerte architecture baiser bourse chambres comparaison conneries connus coûte
+crimes cycle destination dossiers douche explication exécution falloir fausse fonctionnaires formé fortes
+franco fêtes henry inscription ira libres lèvres madrid mail montrent offres oiseaux
+oreilles organisations outil paiement parisien parlait poissons profite profondeur précédente publicité publiée
+puisqu'il queue quinze refusé rejoint religieuse représentent régional résoudre réussite sexy situations
+souris sûre termine tests tir tonnes traduit témoin témoins utilisée échapper achète
+adultes alimentation apparition armées arrondissement artistique ballon bio branche caméra chercheurs combats
+conclusion contrats contrôler corse couronne curieux dialogue dispositif découvrez engagé etait excellente
+facteurs fameux feront fillon financier grec habite historiques humaines ingénieur laboratoire laissant
+lancement larmes libéral liquide lot lutter légère manqué matières mauvaises montpellier médicaments
+occupé olympique patient paye pensées positions prime prévenir puissent pur remplir rupture
+secrets ski solidarité sombre suivants suivent supporter supprimer temple territoires transition têtes
+vies voyons îles amélioration ange augmente australie bleus bouger bouteille catherine catégories
+considérer corée cou critères croyez destiné directe disons dizaines développé engager favorable
+feuille folle forts fortune horreur indiqué installé introduction jure liées logements magasins
+manche miss montage montagnes montée morceau morceaux navire océan perspective piscine poursuit
+pouvaient présidence rappel rapporte restera reviens résolution saisons signature street symbole tension
+thèse troubles trouvez utilisant ventre virus voler écrivain équivalent abri accompagné accusé
+adopté appels bureaux business
+)");
+    AddWords(latin, LR"(
+cellules christophe combattre commencent coté couvert culte culturelle difficiles digne disparition dépôt
+faisaient fidèle graves hâte industriel installation internationales intégration job jury lis los
+lâche lève missions médaille ménage odeur participe peuples pitié plante portugal poésie
+priorité probable ramener refus rendent richesse révèle sachant sensible souffle soutient totalité
+trump vise with éditions actrice aides aimez arc assuré attendent balance blessés
+causes charlie classiques comédie corruption croient crème degrés demandent dispositions extension fins
+folie forum féminin garantie honnête hypothèse industrielle indépendant licence manquer mexique naturellement
+normes oreille parallèle profondément provinces précision prêtre pure raté regrette rennes roy
+réalisée salaires sexuelle sportif spécialement spécifique structures technologies toit voté yves écart
+actifs adulte anglaise applique assis battu chemins chronique connait cons contribution copie
+cultures dessins destruction devaient diplôme enregistrement envoi espaces espérer existent extraordinaire faibles
+financiers fondé foyer frappé fruit guy horrible humeur immigration inconnu innovation jouent
+littéraire longs magique maintien malades marrant maîtrise mécanique pars participants paru permettra
+populaires publier pute remarquer remonter renseignements restauration romain réalise sable sarah sel
+supplémentaires suprême syndicat sérieuse terminer toile tourné transformation témoignage vainqueur vues énormément
+étoile évaluation évêque abandonné adaptation adjoint agissait alex appelée avenue axe boite
+calendrier canadienne champagne consacré convaincu conçu cousin différences drame durable dynamique déplacement
+expert fallu fermeture fondateur frank future galerie indice interdiction iran major mines
+nécessairement organismes organisée paie papiers pascal physiques pierres pis placer plaque pop
+privés profond qualités refaire réactions réalisateur rédaction sauvage scènes secteurs seuil signer
+solo supplémentaire team trace vins visible visiter voyages voyant épisodes abandonner accent
+animation annoncer aspects attirer bassin basé boutique canon carré carrément casser chapeau
+chris col courrier créée côtes destin discussions diversité dizaine déchets dépasse engage
+fout frédéric hyper intermédiaire intéressé logiciel loup marge maurice monaco médical métiers
+oncle parlementaire personnellement poète préciser rends réfugiés stop stress travaillent utilisent villages
+visant voulons élevée équipement accéder aille alliés amoureuse apprentissage assistance atmosphère attentat
+barcelone bombe cadeaux cadres capables charme cite com commerciale comporte copain coûts
+dimension dingue discipline défi effectuer expliqué facteur gagnant gouvernements hautes hey identifier
+intelligent italienne justifier kim leçon limiter liée mac majeure maria marre mit
+mystère méchant nationales opposé orientation originale origines paquet passes paysage pertes pistes
+pleurer potes prisonniers prouve provence présidente pôle quasiment recette reconnaît red remonte
+représenter retrait roger réception soldat victor visiteurs étions amende amener aménagement américaines
+applications atlantique atteinte autonomie autoroute campagnes capacités chanter chanteur chers chevalier commandes
+communiqué constater continent destinée diable dirige dise disparaître départements faisons ferais fleur
+francs free fusion gris juif lecteur luxembourg marins matériaux milieux militants modernes
+motif métal météo naturelles obligations obtient oubliez ouvriers passés pauvreté possession pratiquement
+provenant prévue refuser remplacement remporté retenir répartition sache scandale sncf suède taper
+terrains terrorisme terroristes thé titulaire tunisie verts video vivement équipage étrangère êtres
+absolue adam adversaire aidé albert all apres associés audience autriche canadiens censé
+citer composée comprennent conflits conséquent contenant correspondant dates design documentaire enregistré explosion
+fac faculté faisais fiscale fondée formations gorge guerres généraux ignore indispensable intéressante
+investir joyeux magie modifier médicale nationaux nettement nuits open ordinaire paire personnels
+pleins pologne poursuite prit promesse registre relative rempli serez servent sortant souffrir
+soutenu suivez suppression tournage transformer trompe val voila voyageurs écrits émotions étapes
+accords alimentaire annuel apparence autrefois bill bob bruno bénéfice chaînes cherché clinique
+communiste concentration connaissez couteau dieux doucement dérange ferai file fleuve gras générations
+gérard hockey inscrire instruments internationaux intervenir intégrer intérieure lecteurs liaison limité mangé
+marketing migrants miroir officiers organise paraître partenariat performances plateforme procédé propriétés préfecture
+préfet présentent renforcer rené respecte rhône référendum régionale réservé sensation support syndicats
+séparation vend verte victoires voudrait écrite électriques élevés émotion étonnant acquisition africains
+agricoles amateurs apprécier arrivés attendais avocats bouge chargée cherchent choisis collective collègue
+constate couples couvre croyais dominique dommages défend désert déçu enjeux enseigne esprits
+feux frapper gardes gilles gloire héritage implique industriels inférieur instruction jugé julie
+jus kevin latin limitée livraison lorsqu'on maillot mario mark marquer mettez moto
+oiseau olympiques onze parisienne parlez plastique plate privées prière producteurs profession profonde
+pseudo recrutement religieuses remplacé réponds réunis salope sauter signal sièges sortent souffre
+tableaux thierry toilettes tony tués unies universités villa volant ère éditeur accessible
+age ali ambassadeur autorisé caché carbone cellule chantier chapelle chinoise civils communications
+comparer connard conseillers conservateur constituent descendre devoirs dira due duo effectué entraîne
+estimé exclusivement familiale fixé flics forcé fédérale gamin global générales hop horizon
+hésite inspiré intitulé iphone joe maritime mignon nan normandie négociations parisiens passait
+pensait prochaines précieux quelconque rayon saisir scolaires semblant similaire stars steve subir
+terroriste tester transmission témoignages universitaire vertu wow écris équipements évoque accompagne accompagner
+adopter adoption apprécie assister aveugle baisser best beurre biais blessure boucle bulletin
+candidature catalogue chant coach consommateurs del der devais diriger dîner essayez excuses
+favoriser fiction finance financer fine flotte forcer froide fromage guère ile incapable
+installations inter investissements issus jette jusqu'ici laissent lion marin marié masque massif
+mentionné milan monté moteurs musulman navires nomination observer occupation opéra ose partisans
+peintre personnelles pot présentée racisme remercie récente répète sage savons session sophie
+sortes souffrance supporters tarifs tempête tennis violent voulaient épreuves abbé acier adapté
+allée amateur amené angeles appartenant appellent apporté argument automatique cardinal chante chaude
+communiquer consulter coupé définir enseignants entré exemplaires fantastique fenêtres game géant indépendante
+islamique libertés légitime mensonge mike ontario orléans out partagé perdue personnalités positive
+producteur précédemment prévention périodes real rentré reportage restes rio seras solaire sorties
+subi sénateur tapis taxes traités trouves viol accueille adapter affronter africain africaine
+ailes alsace arbitre arguments arthur attendait bandes banlieue blessures bleue bonus bouffe
+bénéfices camion camps ceinture cents charbon chats chrétien compétence confirmé conférences conseille
+considérée constitué couvrir dan donnez dons décédé déplacer déposer développe entraîner environs
+express exprime flux fréquence instrument ivoire lumières législatives légumes maîtres mineurs minuit
+motifs nationalité nourrir poussé prendra progressivement préparé prévoit relais relever rond ronde
+références seins situe stations succession thèmes tiennent trains ump vaisseau valls visiblement
+volontaire voyager william économies églises étudié accidents administratif administrative admis analyses argentine
+ateliers augmenté avouer basée bateaux bijoux boulevard britanniques bénéficier casque chaise commandement
+concerts conducteur confirmer conservation
+)");
+    AddWords(latin, LR"(
+couilles dames devenus dimensions douceur débuts décennies emplacement exact exécutif forment four
+fourni foutu francophone haha https ingénieurs inscrits inspiration king libéraux livrer mariée
+menaces mené métropole napoléon noires observation ondes opinions pacifique parent park patience
+piano possibilités publiés quarante quête restant riz récompense réformes réserves sauce scrutin
+spécialistes stable suivie tabac tendances terminée time tissu trône uniforme variété windows
+world énergétique éthique alternative amène android annuelle attendez attentats baie bains basket
+benoît bible californie carton catholiques chauffeur chimie cinquante comté congo continuent correctement
+crédits diminuer dirigé distinction dégâts dépasser excellence exceptionnel exercer fautes fidèles financières
+forêts golf grenoble gère habitudes habituellement hugo incident irak jules justin lentement
+littéralement légale marcel mary municipalité mères navigation norme oblige observe occident onu
+opportunité parait partant parvenir passagers passera photographe plaindre poitrine poudre professeurs prétexte
+qualifié raisonnable rassemblement recueil remarquable remercier respectivement ressort retrouvent retrouvez rive rois
+réagir sam smith sons stupide symptômes tape tenant tombée touristes traverser tromper
+urbain utilisateur utilisées volumes âgé électorale acide adversaires agression allaient appelait appelés
+attaché aussitôt auxquels belges bite bonsoir box caractères chrétienne cités conformément cote
+créateur diffusé donnera dose débit défenseur effectif entourage explications expédition faciliter fatigue
+forfait formidable fraude fumer gratuite inférieure inspecteur intentions irlande italiens jardins joint
+laval leçons listes marier master mentir menée merveilleux mince misère nancy naturels
+négatif ours ouverts permanente pollution portait poulet programmation promesses provoquer publications recul
+regardant remet responsabilités restait réveille sacs satisfait scott secondaires serveur signaler sixième
+suffisant survie sœurs taxi traditionnelle trait traverse tribune trouble veuillez vieilles élite
+éventuellement abandon abonnés accorde ambition anges appuie attaqué aube aventures blanches bouton
+bronze calais cannes catastrophe chair cherchez clan clip collectivités compromis compréhension conclusions
+diamètre dénonce exister facture façons félicitations habitant lee maternelle modification numéros néo
+offrent parts poil poutine prenne prie précédentes précédents présentes publie québécoise rage
+remporter répéter semi serge souveraineté statistique séances tva universel utiles utilité vocation
+voisine égal accorder achats actuelles admettre affirmer afp apparaître apprécié assumer bail
+banc bosser chanteuse chimiques civilisation colonne commerciaux constamment constante craint crier criminel
+césar danser devront domination dvd déclarations dépression existait exposé fesses genres girl
+gosse graphique gâteau indépendants infrastructures intellectuelle intense joindre las libérer malheur mali
+manifestants marne marquée mathieu mien miracle modifications motivation noble optique ouvertes photographie
+plafond pomme porno procéder progression proportion présentant recommande rendus rouen roues rêver
+stéphane suspect talents toronto trajet trouvera ultime veste viendra vingtaine vols écologique
+éliminer épaule évoluer actuels agriculteurs appuyer armé baby baise bancaire bertrand boss
+boy caroline centrales climatique colle commerciales complexes conclure conserve contacts contemporain dictionnaire
+disney durer décor dédié délégation démission dénoncer ecole enlève entouré escalier externe
+faiblesse fierté fournit gardé globale grace indien informer jeanne management manager modes
+musicale méditerranée oppose options ordonnance originaire parking parlais permanence pilotes pommes ponts
+portugais poule pourrez promouvoir propagande protège préserver puissante quai quotidienne raciste raymond
+retenu retire robot romans roue récent régulière résume réunions rôles socialistes sondages
+soudain stratégique tirage tube var versailles visites volé votes voyait xavier épargne
+abonnement accusation aile aimait ampleur apparaissent arrivera attire barbe blonde bloqué boule
+calmer camarades cassé chicago choisit clientèle conclu conquête consultation costume crâne curiosité
+célibataire descente distingue doc duquel dépit employeur excès failli fausses fontaine fuir
+fumée féminine genoux guitare habitation hall hôpitaux impressionnant instance interdire internes jones
+jérôme livré location logo lâcher manifeste mathématiques menu monuments moyennes mécanisme occidentale
+parfum passages phrases pires polémique procédures prévoir pyrénées qualification rendement rivières réduite
+républicains révolutionnaire serre sexuel sms soigner soirées spécifiques stabilité statue suggère traitements
+usines vapeur vendeur épée abandonne aie anna arabie architecte assurances bol centaine
+coalition collections combinaison concentrer connaissais contacter conte couches cris culturelles diagnostic didier
+dirai doutes dragon découvertes décrire démontrer esclaves espagnole fabrique familial fatigué fermée
+figaro flash futurs gain gestes grandi gêne imagination introduit inventé issu jambe
+jeté jusqu'aux jérusalem louise lourde légal législation manquent ment mesurer metz monument
+municipale musiciens nés pile placée prenait prestation profs promet prononcé provisoire prévenu
+psychologique purement représenté retiré roche réalisés réveiller satisfaction sauvé similaires smartphone souligne
+spectacles spéciales surveiller sébastien séparer tarif trous ukraine unes urbaine volontaires vraies
+époux évaluer alimentaires altitude amuser animé anonyme arrestation arrêtés assise attentes automatiquement
+benjamin bloquer bosse brut caméras cardiaque carrefour cessé citation codes confort congé
+connaissait conservé contraintes cuir câble destinés directrice dirigeant donald dépassé dépense déposé
+encourager exige exigences fonctionner gosses herbe industries intervient intéresser invitation jazz lancée
+lorraine lorsqu'elle malheureux masculin microsoft mobiles modifié monstre netflix obama orchestre pattes
+pleinement pompiers productions racines ray remplace romaine romantique rugby senti sexuelles soupe
+spécialisé survivre symbolique synthèse tokyo tournant traditionnel vagues versions vivants accordé accuse
+acquérir aperçu assistant autonome baron barrage brillant béton camille canard case cathédrale
+causé cave changent chérie cirque commander compagnon comportements comprenant confusion contribuer contribué
+copains courts dignité diminution délit désigne encontre enquêtes esthétique extraits figures ford
+francophones french garantir germain identique indiens individuelle isabelle johnny league levée libéré
+lorsqu'ils louer marchand maréchal mentale mentionne meubles mienne montrant médiatique mépris nomme
+panne panneaux philosophe play prestations prononcer provoque présentés ramène rapides relatif relatives
+religions rendue reproche reproduction rigueur robin roses régionales réparer républicain satisfaire sauvages
+sensibles sols sonne spécialisée spéciaux supérieurs suspension sénégal tenait tendre troupe universelle
+étend œufs agences alice annonces asile assaut attaquant avancée bourgeois bourgogne canton
+chimique colombie communs condamnation connexion connues consacrée courants crainte demandant divorce donna
+doublé dramatique déclarer délire démonstration déroule désigné espagnols espoirs espérons expansion extérieure
+facilité finis fiscal foie gaulle ignorer imaginaire intensité intégré laver lucas majesté
+maritimes musulmane mémoires observations off oscar panique passées perception permanent physiquement pique
+placés plats proposent protocole préférence psg raconté rangs renault renseignement restée roule
+rouler roux réussit soixante stock susceptibles sévère sûreté tentatives touristique traditions variable
+vendus vengeance vif vus your écologie édifice établie établit évite absolu afficher
+aimais amazon anglo appart arsenal avancé bouteilles brown bébés cameroun canapé chiant
+cimetière comptait connaitre considérés constaté constituer constructeur dangereuse demandez devint district défauts
+déficit démocrate désigner entrées etienne exceptionnelle exercices expertise fauteuil fragile from gabriel
+garage gravité géographique hamon hitler hélas illustre immeubles inclus interventions junior largeur
+latine lord malin miel
+)");
+    AddWords(latin, LR"(
+that this was are have not his they can will just like
+about what has when more were who had it's their there her
+which get been would she people how don't some also them now
+other i'm its our than good only after first him into know
+see two make over think any then could back these want because
+well said way most much very where even should may here need
+really did right work year years being day too going before why
+made still take got many never those life say down great through
+you're last that's while such home look something use can't same used
+both every come state three around between always better find help high
+little old since another does own things under during i've thing give
+house school again next each without against didn't found must feel sure
+ever family keep might please put money someone away left number days
+name night until company doing few he's let called different having set
+thought done however getting god government group looking women care start system
+times already anything nothing person today enough everything full making read there's
+told yet bad doesn't hard mean once tell including music power seen
+states water based believe call head men small took white came far
+side though try went yes actually american later less line order party
+run says country season shit thank children everyone general they're trying united
+using area following law makes together war whole five kind maybe per
+president story working games health hope least means within able book early
+friends i'll thanks young ago others talk fact given guys half hand
+isn't level mind often single become body coming control death food hours
+pay problem south true we're almost fuck history known lost research room
+several started taking university win wrong along anyone else matter pretty remember
+bit friend hit needs playing probably saying understand yeah class close comes
+i'd idea looks past wanted happy human members months move series wait
+woman ask community data late leave north saw special watch won't either
+fucking light low morning short stay taken buy deal rather reason report
+soon third turn whether among check development form further heart myself yourself
+act although asked child fire fun living media phone players behind building
+easy gonna market near political quite talking west works according available education
+kids list ready sometimes wasn't bring college current example experience heard london
+meet program father march process she's song study word across clear gave
+gets himself month outside self students words board cost cut field held
+instead mother road seems thinking town wants department energy fight hear played
+price rest results running shows space summer term wife america beautiful goes
+killed land project sex shot strong you'll account especially eyes include june
+period similar above common died happened knew lead likely military perfect personal
+security share what's won april center county dead english happen hold industry
+inside issues online player private problems return rights sense view weeks break
+british companies event higher hour member middle needed present result sorry takes
+training wish wouldn't answer finally girls gold gone guess interest july learn
+policy society added alone average bank brought church east hands hot let's
+longer medical movie press received role themselves tried worked worth areas became
+books director exactly giving ground meeting provide relationship september sound usually value
+evidence follow lives official rate reading round save stand stuff tax whatever
+amount blue countries drive eat fall fast federal feeling felt green model
+picture size step trust you've changes england forward groups key mom paid
+range review trade upon various brother cannot character chief cup hate haven't
+led looked lower natural october property quality send amazing august blood china
+complete dog economic hell involved itself language november oil related serious terms
+title add attack born couldn't damn decided decision enjoy entire january kill
+perhaps poor release technology turned website written choice considered council cover currently
+door election european events financial foreign hair increase legal lose pick seem
+seven sign simply staff walk bed began built career changed crazy daily
+daughter december die difficult hospital knows loss modern ones paper popular published
+safe starting systems voice whose writing army australia earth forget goal huge
+listen okay practice rules sea sir success towards waiting ways access aren't
+below created deep followed missing offer pass professional released risk schools sleep
+ten truth ball build card cases dark india minister percent piece products
+recent seeing straight visit wall wanna we've wrote allowed boys february gives
+growth included married officer response river shall speak specific tonight write century
+cold create effect eight except eye funny limited moving network peace provided
+recently required sales spent store student tomorrow track watching weight addition ahead
+allow beat chinese committee conference difference expect gas island moved potential pressure
+russian text treatment western ass beginning california campaign certainly completely credit cross
+described despite female focus husband ice individual interesting join kept leading loved
+miles nearly particular previous quickly region reported speed travel consider drop fair
+feet jesus kid link throughout welcome absolutely additional beyond earlier extra immediately
+jobs leaving numbers quick sell significant studies unless winning agree clean computer
+episode favorite income levels movement posted safety scene sold sounds spend statement
+sun teams ability announced asking calling continued costs definitely designed expected friday
+gun happens heavy includes knowledge particularly search subject wide author claim dad
+developed fear generally german goals gotta hotel interested judge lady letter lines
+material named nobody opportunity pre product regular secretary sister stories unit workers
+annual anymore battle brain contract degree families features finished floor growing hurt
+insurance majority meant opening physical reach rule seriously stupid successful approach australian
+biggest dance defense independent none reasons russia ship weekend wonder worst africa
+awesome band beach cash clearly compared ended fighting lack latest learning multiple
+older operation organization passed pictures protect senior spring sunday telling wear activities
+address analysis anyway bought calls choose christmas color competition details dream easily
+finish here's increased indian
+)");
+    AddWords(latin, LR"(
+literally luck marriage names necessary resources rich skin speaking supposed sweet thus
+touch yesterday caught closed congress damage directly disease doctor doubt drink driving
+established feels fish germany glad greater grow largest notice overall planning professor
+programs records reports shown sit trip associated basic captain carry cars effective
+effects explain fully highly holding japan laws male mrs plant reality spot
+texas we'll winter worse advice agreement ain't award block broken caused challenge
+characters equipment eventually helped holy killing lived lots otherwise prices primary purpose
+rates responsible shop showing sick teacher theory uses agency avoid camera catch
+cell coast comments drug economy environment executive mass meaning nine officers operations
+politics produced ran saturday status therefore trial truly weather activity app claims
+coffee complex evening flight freedom heat highest library located murder offered putting
+queen seconds showed sitting standing walking accept actual appear attempt broke channel
+eating exchange fat fell finding glass learned losing northern opened placed powerful
+prior reached receive religious ride screen serve signed slow species speech traffic
+tree wearing who's whom wonderful agreed airport animals appears begin benefits bottom
+cities demand engine everybody famous ideas investment keeping lie partner plays raised
+runs sad songs southern square stopped traditional twice wind worry americans appeared
+becomes brand count covered critical digital forced fourth fresh lake mental mentioned
+missed mostly mouth owner previously realize remain scale separate smart starts throw
+totally views wedding you'd acting african arms benefit click estate failed faith
+fashion feature fund generation hearing hill larger metal mid profile pull push
+returned seat seemed sexual shouldn't target understanding apply authority basis becoming draw
+dude employees enter follows foundation individuals japanese leaders memory projects ring rise
+selling served silver soul spread supply waste weird adult apparently artist chairman
+edition engineering grade happening healthy institute method monday obviously provides remains senate
+smaller somebody stone strength users wild window winner arrived bag bet cast
+continues correct dangerous extremely firm greatest handle improve indeed leaves movies negative
+prevent removed spirit television till videos advantage apart aware cat customers decide
+dinner eastern fifth function gift helping herself items materials nor produce progress
+proud require shooting shut standards tells thinks wood background birth bridge carried
+completed copy dear dogs drugs garden host housing inc israel labor leadership
+length lucky neither onto possibly prove setting skills software thousands tough units
+alive birthday bitch cards changing connection dress easier fellow florida horse knowing
+liked magic managed map owned request stick they've turns vehicle wake aid
+beauty believed billion busy buying cells concerned corner criminal cultural develop driver
+ends existing farm fix fly investigation mexico operating paying presented raise responsibility
+roll slightly suggest technical thoughts treat variety weapons yours youth appreciate bigger
+breaking discovered dry edge evil excited forever funds helps injury iron lovely
+mad models offers ordered parliament prepared reference somewhere stated strategy teachers wine
+accounts arm bay closer core democratic dropped exist forms guard honest issued
+joined lies likes medicine mountain nuclear orders presence reaction reduce shoot sides
+solid spanish steps taste tea victory afternoon britain citizens classic clothes decisions
+electric emergency entered entirely facts failure flat fuel hello houses ill initial
+introduced johnson kick links massive matters pair picked pieces plane plenty proper
+providing quarter regional shape sky teaching toward transfer upper useful valley watched
+willing advanced anywhere awards bear boat bringing capacity cheap climate communities drinking
+duty fantastic feelings flying governor hasn't hundred industrial mix museum path plants
+policies promise proposed purchase rain remove signs spending steel supporting they'll tired
+treated turning warm afraid beer border canadian command crew crowd dating dick
+elements enemy ensure environmental filled fixed forest intended labour limit moon ocean
+powers proof republican soldiers wins women's appearance asian attorney banks behavior bodies
+brothers buildings creating debt domestic expensive grew historical homes honestly honor jump
+launch listed native noted originally planned sets suddenly supreme survey tech trees
+update user writer yellow younger ancient attacks combined connected contains download email
+ending exercise flow formed girlfriend hero illegal increasing joke loan methods officials
+people's performed planet relationships scotland selected shared shopping soft stuck sugar suggested
+supported surprised taught weren't accepted adding affairs allows appeal applied appropriate artists
+boston confirmed device drama entry era factor feed golden grant grown heads
+hoping keeps lawyer legs lying measures mistake muslim organizations platform pool pulled
+regarding requires saved schedule scientific shoes smoke squad teach testing values walked
+williams abuse angry businesses candidate comfortable concern developing discuss elections emotional everywhere
+facilities falling fox guns hole holiday interests internal ireland italian italy jersey
+laugh leg letters liberal listening loves lunch milk pack payment perform recorded
+relatively sector sharing snow storm streets strike sub weak actor advance apartment
+asia chain chapter committed confidence cook cute equal fake focused hits identity
+journey kitchen korea leads maintain measure numerous owners posts properties quiet revealed
+specifically split task taylor twenty urban acts affected aircraft approved approximately arrested
+claimed conflict considering corporate debate determined escape extended factors faster fault fill
+flowers friendly ladies lay lights mixed properly reduced requirements residents revenue sat
+secure smile strange temperature thousand troops truck authorities basically besides bird blame
+bowl chicken collected context coverage determine display dying elected examples experienced falls
+false fired forgot funding identified incredible inspired launched meat ministry neck noticed
+novel obvious passing remaining scored shirt shots slowly stadium stores surgery trading
+tuesday whenever worried zero allowing begins charged cream crisis delivered editor estimated
+giant jail jim kingdom literature mayor minor opposite ourselves remained selection serving
+stream struggle talked theme thursday tiny typically unfortunately usual vehicles virginia voted
+voting walls wave alcohol assembly breakfast bright brings carrying chosen combination conservative
+customer cutting desire destroyed draft drunk essential fail familiar finds granted guilty
+humans hundreds improved jewish largely laughing markets medium ohio opportunities papers perfectly
+recommend referred relevant seek sending spoke stands talks ticket unable upset wing
+world's answers birds bomb creative dealing directed educational entertainment extreme facility fields
+goods hang holds mainly newspaper offering painting republic reserve returns row salt
+scared scottish shares statistics switch territory threat tickets wales adults affect appointed
+armed aside bell blow
+)");
+    AddWords(latin, LR"(
+bond boyfriend careful circumstances concerns controlled corporation cry deals delivery deserve devices
+dollar dreams empty enjoyed explained faces folks fucked gender kinda matches mile
+motion moves nick pacific prize realized reasonable receiving register resolution rural ryan
+saving sees singing spain tools typical universe warning wars wednesday admit branch
+brazil conducted decades dedicated definition drawing favor flag frame guest heaven independence
+it'll jackson kiss load plot possibility random recovery rent replace represent reviews
+scenes seeking senator sentence teeth tips trained understood academic academy accurate achieve
+afford andrew assume bbc bottle bunch category cheese chemical clinton competitive detail
+diet favourite harder he'd index item lane mess navy normally occurred personally
+pleasure prefer representative scheme shift stood storage tank tend tight transportation ultimately
+unlike weekly yard anybody assets basketball button candidates consumer counter creation crown
+crying defined depending depression describe drivers employment exclusive frequently hopefully identify laid
+latter manufacturing mining object partners pattern performing pregnant promote revolution rooms severe
+sleeping tool tournament turkey victim victims arrest ban brilliant carbon catholic circle
+crash declared deliver depth deputy dirty doctors earned electronic error experiences factory
+headed interior joy legislation maintenance manner mate matt nearby noise origin pakistan
+panel personality practices prepare relief replaced resistance retail rice roads roof shame
+ships somewhat staying stronger surely tip updated writers absolute advertising agencies baseball
+bathroom cable calm championship checked constant degrees democrats doors driven dumb exciting
+he'll heavily hide irish linked manage michigan multi nfl politicians print quit
+refused reporting sight significantly sing soviet weapon wet widely worldwide ages anniversary
+attractive bike broad burn cake causing closely constantly contest deaths depends drawn
+fees francisco hardly hat height hidden hong invited letting loud manchester motor
+officially peak portion pounds princess protein puts raw reform regions represented respond
+retirement sample seats secondary solar somehow stayed suffering sydney today's tries ultimate
+unknown wilson wondering attached attacked automatically balls battery bills blind breath brief
+carolina chest conduct debut decade destroy differences edward engaged expressed external fantasy
+grab hollywood immediate license paint pilot pink presidential recognize recognized registered regularly
+representatives rising seasons shipping singer smoking steam suffered survive tall thats theatre
+therapy witness adopted aim campus childhood clinical comedy comparison covers defeat defence
+democracy detailed entitled exposed fed fee injured jan jordan kinds lets loans
+lock musical nose objects opposed organized plastic protected purposes quote recording statements
+swear tie tim trend valuable wealth wise yards aged approval attempts bread
+burning contain dancing eggs employee engineer equivalent facing fairly fingers founded functions
+gang graduate greek hanging inner islands lift marked memories miller monthly mountains
+neighborhood operate outstanding permission porn racing recommended regulations reply republicans rid scientists
+shoulder shower stephen tower visited visual wheel zealand achieved admitted appointment authors
+barely bush celebrate challenges chocolate coal colour contemporary criticism davis dna effectively
+extensive faced filed fought gained gallery highway historic hunt improvement inch initially
+kong korean marks monster obtained olympic philosophy pride promised repeat returning riding
+rough santa settlement smell sought speaker studied suggests surrounding tone topic universal
+vast visitors wanting consistent continuing earn exists finger grey guitar heading howard
+involving lewis meal meanwhile meetings naturally necessarily offices pants partnership payments percentage
+pocket practical primarily proved rape regardless represents rescue resulting rush sessions sharp
+soccer supplies symptoms temporary tested trick attended audio bone brian bullshit chamber
+chart children's clothing complicated confused consequences defend divided elizabeth everyday extent fishing
+gap gate gotten harm healthcare household impressive jews joining killer lesson limits
+loving ltd managers membership miami mirror mount nights occur proposal purchased recognition
+reputation rolling shortly strongly tears thin tied accused adventure argue assessment atmosphere
+awful bedroom belief bound breaks carefully cats ceo choices closing cloud colorado
+colors contrast drew egg element elsewhere establish files founder gear georgia hills
+hip hitting increases infrastructure jason locations loose men's offensive package pointed poverty
+processes processing qualified railway reaching ridiculous sensitive server shock soldier superior thick
+threw tons voters wash acid actress alan alongside angel anxiety babies bars
+castle charity compare contained cooking covering curious directors discovery discussed duke egypt
+encourage enforcement featuring finals formal formula governments gray gross horses hungry informed
+innocent jeff losses luke math minds mistakes mystery networks olympics palace penalty
+pet phones photography producing protest rating refer respectively scheduled select silent spoken
+successfully suffer tracks trail uncle unusual waters woods arrival asks assault awareness
+badly bath captured chase components concrete dave deeply expectations explanation exposure featured
+guarantee happiness harris hearts ideal illinois injuries islamic jimmy kelly legend mood
+muscle muslims picking pleased procedure producer pushing rank replacement retired roles sand
+savings settled shadow singles tag thread victoria visiting wage we'd wings andy
+bags beating believes blocks boring checking clock commissioner commitment confident containing copies
+custom denied desk drinks ear electricity episodes farmers fbi grounds gym helpful
+horror iraq label liverpool locked naked opens output persons pitch pizza plain
+pushed raising rear reveal romantic scores sisters speaks stages strategic swimming welfare
+winners wire worker afterwards alright anger assist attempted behalf belt capture centers
+ceremony comic cops cuts dallas designer diamond disappointed dressed economics efficient electrical
+employed enjoying entering essentially establishment expecting explains flower ghost guests handed houston
+hunting jane judges kit lab languages maps morgan moscow nervous newly odd
+ordinary participate philadelphia prayer principles racist rarely references skill soil solve stomach
+struck studying suck supports trash ugly vegas walker whoever amounts anthony banned
+boost comfort controls crack deck demands dies dramatic dust dutch engineers evolution
+foods hired illness kings knife lately lowest memorial mexican minority mum patterns
+presents priority rail readers remote repair root steal stolen telephone tho titles
+trans ups whereas abandoned acquired actors alexander annoying bid bro buddy buried
+butter cares columbia confirm congratulations contracts convinced crap crystal dean decent decline
+delay describes desert downtown elite enemies forgotten forth gods hadn't hire hopes
+insane installed israeli landing layer managing marry nah nowhere nurse obtain organic
+ownership pennsylvania poetry pray printed recall sake sheet signing smooth spiritual stops
+string sudden sweden syria throwing thrown vacation abroad arab assigned associate assumed
+atlantic bench bother broadcast bye cambridge citizen cleaning compete consists consumers contributed
+cricket critics damaged disaster
+)");
+    AddWords(latin, LR"(
+discover entrance equally fallen figured fitness francis friendship gary handling idiot keys
+lawyers lifetime liquid makeup medal mortgage narrative narrow nba observed occasionally one's
+pan physics posting potentially reduction reflect researchers resource ross seattle serves shell
+silly subsequent they'd towns translation yep adds allen amendment arizona belong bishop
+channels clark commonly connect defensive designs efficiency enterprise experiment feb females findings
+firms gifts grass hence increasingly incredibly jay journalist kicked lessons lists maintained
+mill oxford pace passenger pope races rapid regulation resident rocks shaped sixth
+spin styles subjects sucks suitable thirty valid vital whilst year's alleged atlanta
+bands christians collect cop creek currency emotions exhibition fraud funeral genuine god's
+gordon honey honour hook hunter immigrants improving instructions introduce kansas lands legacy
+log matthew merely monitor mother's nov phil prisoners programming publishing ratio regret
+rejected remind resort resulted reverse routine scary seed settle sin spell summary
+survival sword tongue ward waves wayne achievement anderson argued asleep austin automatic
+begun behaviour coat comprehensive consent daddy diego diseases drove ears extraordinary fate
+frequency gaming gene glory headquarters heritage interviews juice landscape logic meets melbourne
+objective privacy procedures profits reducing representing residence roughly salary scoring script searching
+sections strip surrounded threatened transferred universities walter wisconsin would've writes ambassador ann
+apps awarded banking breast cant carter chelsea chemistry concluded consumption cotton crossed
+detroit discount dozen engines epic exit expand fancy gorgeous grateful heroes holes
+inches indicate input josh knock leather lips luxury lyrics manufacturers masters movements
+oct operated ought outcome painted poll preferred pulling ranked referring removal rep
+reporter risks rob screaming sequence singapore stretch tear terrorist theater ties twelve
+virgin voices wishes wolf agricultural asshole ate athletes bears blues boxes bruce
+bull cameras commonwealth contribute contributions delicious deny deserves ease extend fame flood
+generated genetic glasses impressed indicated investors involves kate kills liberty man's ministers
+monitoring occurs passengers photographs principle producers progressive punishment rally rapidly reader representation
+restaurants reveals roots samples shops sum swing tail texts twin upcoming veterans
+alert arena aug billy boom boots brave claiming column commit compensation computers
+constitutional crossing defending density difficulty dropping drops elementary ethnic expenses fleet foster
+fuckin fundamental gen genius greatly guidance hospitals infection instagram iowa jokes knee
+mechanical nigeria parks periods precious pregnancy premium preparing pretend priest prominent proven
+radical remembered requested residential reward rings russell satellite shake shore spots stats
+struggling substantial teen temperatures trap uniform wildlife wooden ads aggressive answered apparent
+bang blast bones brands centuries communist complaint component connections cure desperate diversity
+duties encouraged eve faculty feedback fighter frozen guards hiding humanity ian invest
+jacket legislative listing manual mothers murdered nursing occupied ongoing operator painful pound
+preparation punch purple railroad registration releases rick romance someone's submitted sufficient survived
+suspended tissue trailer trends trials underground versus virtual walks wounded amongst announcement
+arranged attending attracted biological blocked boards burned categories checks chip company's concerning
+dare database define discrimination disorder distributed districts documentary domain dynamic edited explore
+favour fewer footage giants hamilton implementation indiana investigate jon jonathan laboratory lawrence
+lincoln literary mask massachusetts midnight minnesota mouse packed praise presentation psychology restrictions
+rocket ruin saudi sean slave stability steady stones symbol terminal toilet treaty
+triple unlikely updates vietnam viewed affair agenda bow calendar cape conversations cooperation
+craft darkness deeper devil edit enable equity estimates failing finishing gates goodbye
+graham hardware hillary hurts intellectual involvement kentucky nuts oregon partly petition physically
+protecting racial rated regime rivers rounds ruled seal separated shield similarly slide
+stem summit talented throat tiger touched toy visits warriors wisdom accounting alien
+attacking awkward beast beef candy carrier celebration celebrity certificate cited clay coaching
+colleagues constructed dated dec default delhi derived disabled distinct drag educated eligible
+estimate execution existed fifty followers fool framework franchise funded furniture generations guaranteed
+integrated interaction jet journalists lifestyle lighting lisa loop mall overseas philippines polish
+recommendations recover regarded relax reliable rely remarkable responses ruling sacrifice sole stopping
+strategies succeed tables tale targets timing volunteers witnesses wore worship worthy acted
+alarm bass bloody breathing butt characteristics cnn consideration counts creates crucial daughters
+dependent drives dual edinburgh equipped expanded experimental feeding filter galaxy globe grades
+greece gulf highlights hoped intent involve judgment kennedy knight larry lmao malaysia
+mature moore nazi netherlands odds peaceful philip photographer pin prevention printing promoting
+publicly pump repeated replied requests revenge satisfied seeds signals slip spaces spare
+specialist stocks stranger submit surprising tap thompson threats tourism turkish volunteer acceptable
+allies attempting auction bonds challenging chaos churches cleveland composed copper corp counting
+credits dawn dispute earnings editing everyone's executed firing fits frequent gardens gathered
+hilarious huh ignored improvements investments isis margin maryland mechanism moderate murray oklahoma
+opera overcome parallel pit psychological quest radiation shocked sized stroke stunning tanks
+topics traveling treating tune utility vessel weed wherever addressed alabama angels anime
+announce autumn backed barry bold borders breathe cameron choosing classical classified coaches
+coins concepts conspiracy controversy convince cooper disappeared encounter equality exam examination fails
+father's federation guardian homeless jerry lover mainstream missouri mounted mutual nope occasions
+offense oral panic peoples pursue realise refugees removing requirement responded rip ruined
+scope segment spectrum stays ted terror venture virtually waited warren worn yea
+accompanied adams aids aimed alpha approaches arguing arrangement beliefs boats boundaries brick
+brooklyn colleges considerable conventional danny designated emperor employers enormous errors focusing forgive
+gains gathering guidelines handled hosted indians indonesia inquiry inspector jumped khan loaded
+lonely maintaining measured mercy nevertheless newspapers outer oxygen pipe pissed poem powder
+powered promises quotes racism ratings reads recovered refers rude screw seventh shelter
+sooner spider stewart strikes suggesting suits toys tracking tribute trigger vary wages
+wells wheels abc abortion accuracy applying artificial belongs beneath bitcoin bullet burns
+carl celebrated consistently conversion copyright counties democrat deposit dirt diverse divine emails
+exclusively export fastest formerly functional gather grandfather habit harvard indicates isolated jealous
+knocked landed laughed laura lazy mama marshall mitchell modified naval neighbors nelson
+neutral oldest pat picks poland popularity professionals pussy reactions relate sacred securities
+shoe speakers springs spy steven suggestions supplied susan terrorism terry toxic treasury
+tunnel unions upgrade warrant wider wound aaron actively afghanistan applies arrangements asset
+assuming backing baker barcelona
+)");
+    AddWords(latin, LR"(
+blessed brazilian brush burden campbell carries casual certified charter city's civilian cock
+complain complaints controversial denver describing differently directions discussing disgusting dominant earning emma
+essay expense explaining furthermore graphic greg healing hiring hosts implemented instantly invasion
+jacob jumping laptop legendary leo maker margaret opponents outdoor palm parker photograph
+pole quarters queensland rangers ranks reception recipe regulatory reviewed rolls rubber secured
+serial settings shed snake sponsored stealing strict subsequently substance suggestion switzerland syndrome
+tasks trips unexpected utah worlds accidentally affordable appeals argentina baltimore batman bearing
+beats bin biology bobby briefly cancelled charlotte cheaper christopher climb competing completion
+cruise custody delete demonstrated departure developers developments dig eagles employer evans fever
+fluid folk generate gop handsome holidays hotels integration integrity interpretation leaf legitimate
+lightning loads longest magical mills nasty oliver outfit pension permit perry plates
+pleasant productive reminds reserves ron safely shirts shorter slight socialist streaming sue
+targeted thailand theories touching transactions twist ugh unemployment unity useless viewers winds
+woke wtf abilities advocate aims backup beaten bitter blown branches campaigns chips
+cia clever clinic closest continuous converted correctly creator creatures criteria declined detective
+difficulties disability dish douglas duck egyptian evaluation excess farming fence fifa fighters
+flights forcing forming franklin fred gradually gravity habits hawaii highlight holder hood
+hung identical imperial investigations jose ken legally lied listened males manufacturer meters
+nail nasa negotiations nonsense operational orleans owns phoenix playoffs poet quoted relating
+repeatedly robinson rolled scientist sink skip slavery snap sorts souls stole swedish
+swim swiss tennessee transaction veteran vulnerable wealthy additionally amy attract barbara beta
+blowing bored bug caring catching cheating chronic cleared communicate convicted dealt delayed
+demonstrate departments depend developer diagnosis dismissed distinguished eighth experiments flesh flip forty
+generous germans hated implement incorporated influenced jerusalem kidding laser loyal marijuana mentally
+opponent paintings patch pic pointing precisely prisoner privilege proposals
+)");
+    AddWords(russian, LR"(
+что как это для его все так только был если когда было
+мне меня уже еще или они при будет время кто года чтобы
+есть она может после нет очень были была также вот чем быть
+где под этом вас россии даже можно того просто этого больше сейчас
+том более без году лет нас там человек которые себя этот который
+раз всех один тебя теперь всего сегодня надо через ему них сша
+тоже области почему день пока тем эти жизни всегда между этой здесь
+потому нужно себе такой тебе год два людей него однако люди много
+ничего тут свою всё жизнь нам несколько своей сказал тогда хочу вам
+мой ещё место потом против хорошо которых является вместе времени лишь свои
+человека дело лучше над какой работы тот именно перед поэтому сделать три
+всем конечно которая мира стал которой первый такое хотя чего ведь вообще
+будут должны дома спасибо эта могут никогда сам своих украины тех вопрос
+деньги других новый около почти эту могу своего свой знаю которого часть
+двух делать должен кроме связи города каждый нибудь случае среди ссср такие
+этих говорит одной россия этим дом другие ней ним детей либо одна
+сколько стоит буду дня истории кого никто работу стороны таким части имеет
+назад одного российской сказать слова друг москве например затем моя образом оно
+про сразу второй другой какие нельзя снова собой совсем правда страны две
+значит куда получил войны группы дела игры кажется которое нее стали апреля
+большой весь годы думаю новые числе всю начала новости одно такая власти
+должна мир найти нашей организации партии слишком таких участие иногда качестве месте
+момент москва наши некоторые развития своим сентября системы фильм возможно которую мои
+права свое совета такого тому этому город дней конце котором марта менее
+результате федерации говорят давно зачем проблемы раньше рублей рядом самое самом стала
+территории течение точно часто быстро действительно люблю мая многие период пор работа
+александр говорить деле достаточно количество мире мог помощью стало типа хочет впервые
+вчера завтра имя какая пусть равно руки управления внимание должно млн мной
+населения немного нового ночь смерти согласно стать хоть будем жить компании минут
+моей новых одним первой пять тыс февраля возможность глаза места наконец наш
+новой роль городе история ноября решение тысяч вопросы идет находится опять работать
+работе районе скоро часов чуть января будто данным денег знает обычно первого
+помощь поскольку происходит республики августа дальше декабря деятельности кому могли наших нравится
+особенно полностью сама сами самый сильно четыре число женщина меньше москвы отношения
+последний работает сайт самых сын всей европы книги мало мама начале несмотря
+право скорее состав украине долго июня наиболее нем ними октября президент прямо
+пути сил виде вся группа данные друга имени последние прежде сборной слово
+стран благодаря владимир вместо дети июля конца которым одну отец плохо получить
+развитие российский сайте сказала сначала таки вокруг вроде государства движения домой женщины
+закон культуры многих настоящее образования первые первых самого силы система удалось уровень
+являются вновь германии известно команды мать сделал сердце следует столько центр важно
+действия довольно доме кстати лицо любовь наверное ответ понимаю постоянно правильно ранее
+ряд своими той частности армии безопасности большое воды главное говорил надеюсь нами
+одном помощи результаты самым сергей станет стране хотел какое компания лучший нашего
+общества понять сих список счет тобой туда центра час школы автор вид
+глава голову земли играть мое начал необходимо привет путь руб своем совершенно
+утром долларов наша пожалуйста позже прав правительства проект произошло раза русский самой
+составляет средств становится вдруг вечером женщин игра использовать любой нью первая примерно
+программы работ решения степени большая возможности жителей имеют кино легко мере очередь
+производства сезон семьи сможет выше главный государственной некоторых новая первую победы поле
+президента путин разных района ребенка решил суд труда ходе хотят хочешь честь
+шоу взять готов девушка другим идти интересно информации машины месяц мужчина никаких
+ночи ночью область отношении первое песни правительство различных рождения союза умер франции
+часа школе большинство вещи данных дел жена знать иначе интернет кем клуб
+команда невозможно новое первом последнее придется пришлось речь серии сторону чемпионата член
+чтоб язык века видел далеко дать деятельность дни дочь знаете иметь матче
+недели неделю нужен официальный первым практически проблем совет существует трудно целью бизнес
+внутри вполне делает каким класса книга людям начало одновременно основе план производство
+ради русской санкт сети сми улице уровня центре другими друзья знаешь каждого
+мировой наук нескольких пару проблема рамках самые семья силу строительство твой узнать
+украина школу голос движение киев линии месяцев могла откуда процесс свет составе
+средства сюда хороший целом вышел игр игру комитета летом лица любви матч
+месяца михаил народ ниже осталось понял порядке рода андрей вернулся вести власть
+другом историю клуба моего нему оба основном отца поводу положение помочь понятно
+посмотреть руку точки условиях шесть брат вечер всему главным говоря зрения края
+море мужчины мысли национальной начали обязательно площади политики россию следующий службы смотреть
+состоянии строительства такую трех чаще языка бог бывает ваш версия видео видеть
+вижу доктор знал мнению написал насколько нашли нужны пора второго заявил изменения
+исследования конец крым настолько николай ноги нужна операции пишет помню пост принять
+программа работал ребята советского состояние суда сына тела утро цель членов ясно
+алексей вами вернуться военных война вперед выбор готовы давайте другое значения какую
+которому наше недавно никак получили причем русского создание способ александра версии взгляд
+гораздо господин дал директор земле игре каких курс млрд мнение можем новую
+номер нормально оружие памяти память парень предприятия принял проекта руководство сезона слов
+случай смог уровне условия языке видимо виду двумя десять дороги института какого
+людьми мужчин название начать общем основные получила представляет проходит разве рост своему
+сделали смерть создания соответствии телефон уверен человеком востоке государственного ждать журнал миллионов
+однажды песня пол полиции председатель пришел приятно рассказал роли русские самая сложно
+события создать тело техники третий фильма чемпионате вероятно весьма включая двое джон
+другого имел искусства лиги любит матери министр моих общество отношений позиции пойду
+разные результат смысле спустя участники хотелось хуже цены борьбе видов вопросов вскоре
+выйти главного давай делу думать здания капитан ладно лиц лучших мест метров
+модели можешь мою неё обороны общей опыт организаций остальные правило продукции роста
+руках сан связь семь
+)");
+    AddWords(russian, LR"(
+ситуации станции странах управление фото экономики большую всеми говорили годов идея комиссии
+крови москву огонь органов относительно письмо предложение серия систему срок считает таком
+увидеть факт церкви юго абсолютно большие будешь ваши войск группе далее действий
+делают днем друзей думал единственный знают ибо информация итоге киеве можете назвал
+народа означает остается петербурге победу позволяет полиция получается помимо правила премьер решили
+родители российских сезоне смысл тысячи утра хотите хочется большого будущее видно встречи
+говорю здание значение иван интервью книгу кофе московской муж научно никого основной
+очевидно пришла пришли провести союз спать спокойно спорта сравнению статьи стороне твои
+тренер университета хотела числа великой военной генерал глаз границы дмитрий евро европе
+закона искать купить лично мастер московского называется науки начальник новым образование общего
+оон официально порядка похоже пройти русских сообщение соответственно состава состоит частью чувство
+борьбы бывший выборы вышла дали дверь зависит зато каждой касается момента никому
+оказался организация партия политика пошел приходится прошлом рано ребенок российского системе случилось
+спорт тип увидел фильмы форме цена боже вернуть взял влияние вовсе выглядит
+выход жаль живет заниматься защиты иностранных италии команду контракт кубка машину международного
+министерства отлично погиб порядок предприятий своё чему члены экономика будь воду вторая
+государство готова группу дает жители значительно крупных модель моря музыка настоящий находятся
+нашем попал появился представителей промышленности революции роман серьезно событий хватит виктор внимания
+возле газеты девочка землю матча метро моему начинается нашел нашу никакого оказалось
+папа появились прошел российская ряда света семье сказали словно характер хозяйства церковь
+честно чувства чувствую школа японии академии бога боюсь быстрее вариант вода военные
+временем доброе идут институт исследований каком материалы министра молодой начинает политической поняла
+порошенко прекрасно программу различные свободы сделала случайно сожалению текст участников ученые фотографии
+хватает хотели юрий войну вопросам времена девушки документы думала ждет зависимости играет
+информацию использование машина множество обратно объектов одни оказывается оружия остался отдела отличие
+планы площадь показать представить приводит причины проведения продуктов протяжении прошло пяти рабочих
+родителей словам советской солдат считаю тяжело хорошая хорошие цели целый чемпионат шаг
+адрес активно боль большим войска выходит газа голове городов городской депутатов депутаты
+дороге другу души желание заместитель заметил использования класс книг контроль конференции король
+красной национального нашла отсюда парня писал погибли поздно поможет представители рада режим
+русском свете связано стоимость столь страна твоя технологии военного впрочем второе втором
+выборах выхода годах комнату необходимости образ одному остров отсутствие пойти пошли принадлежит
+решила российские систем содержание такими требует увеличение формы англии бой восемь встреча
+выпуск государств данный динамо завод завода звезды здоровья которыми международный минуты многое
+могло направлении небольшой перевод петербург пользу последних появилась предложил профессор русская сборная
+сердца сеть сильнее сон странно тему ума базе банк видели вице вне
+военно возрасте голова животных задача зоне зоны идеи издание комплекс мальчик машин
+наоборот народного особо периода подготовки поддержку полный получилось прошу район руками северо
+секретарь скорость социальной старый стол театра цвета человеку экономического великобритании главе граждан
+групп двери действие домов записи земля игорь известный искусство крыму местах местных
+намного неделе никакой обеспечения основных отношение павел пара пройдет размер солнце убийства
+удар установить часы явно ближе ваше видела внутренних выборов выиграл дорогу другая
+другую испании качества комитет контроля крайней ленина литературы любом международной меры мысль
+навсегда называют нечего относится питания получения последнего пошла председателя пытается радио резко
+ситуация специально средней статья температура убийство фактически анна больно вида войне востока
+восточной вряд главных главы задачи западной имели качество китая команде кпсс лучшие
+мария министров нашим обе останется песню подарок показал принято прошла сельского сила
+следующие среднем стихи сто страшно считать считают театр турции украину ушел армия
+белый брата вечера владимира волосы газета глазах головы господи директора должности должность
+другому душу евгений жил законом знаем знали интерес исключительно источник китай крайне
+кровь международных мимо минуту мужа началась некоторое новом общественного ответил писать позднее
+политических поля попасть постепенно преступления принимать разговор рук руководством сентябре совместно студентов
+судьба сутки теории товаров торговли успешно факты цвет экономической великий видит виды
+впереди дальнейшем договор документов дорогой замуж знак золото изменить ими кое лучшим
+материалов моим молодых общий пожалуй поставить прошли прямой свыше сирии скажу службу
+смотрите собирается советский сообщения статье судя тихо турнира украинский участия форму футбол
+черт южной администрации альбом весной герой глазами государственных дважды едва занимает казалось
+карты квартиру корабль круто матчей мид миру народной обоих оборудования общая оказались
+остались отметить предложения прежнему президентом рады реализации смотри социальных улицы этими акции
+банка больших будущего вашей ведет вещей возраста входит вышли головой дорога дтп
+думы жены живут журнала заявление издания каждом категории комплекса легче летний лучшая
+мае местного музыку назвать начальника осенью отделения отечественной отказался парк питер победа
+полной праздник приняли продажи работают работников россией самолет случаях смогли страну сфере
+считается твоей участок форма функции ходить шанс январе ага ваша верить выйдет
+главной девочки депутат дочери еду ехать ждут женщину запись картины книге концу
+маленький музыки научных начиная объяснить олег остальных оценки передачи петербурга печати письма
+помогает пример причин причина программе произведения пытался рад разумеется ребят рынок сестра
+сидеть сити слава статус уйти фонд ход хорошее болезни будущем ван ветер
+газ гости давление дают детьми договора доктора дорог здорово источники итак квартиры
+красный магазин население неужели обо оказалась окна особенности остаться подряд показали последней
+потери пресс прошлого путина руководитель сведения создании старший сторон украинской фонда читать
+энергии азии бывшего везде взяли врач высокой гарри двадцать жизнью запад играл
+ключ край крупные литература методы мозга нефти ныне нём окончательно октябре олимпийских
+описание ответственность ошибки помогите понедельник понимаешь последняя премьера приехал регионе рот села
+сможешь смотрел состоится транспорта требования услуги успех хорошего хотим эксплуатации этап авторы
+ассоциации белоруссии верховного воздуха воскресенье восток выступает городского государственный дай детям добрый
+достижения звезда здоровье знала зовут изд имеется имена количества комнате моё неожиданно
+обучения общественной ооо органы открыл очков плюс получает получится попытки привести приходит
+продукты ред редко решить сборник следующем снять собрания советов советских современной специалистов
+спокойной сср тема темы традиции угодно упал услуг устройство федерального фоне этапе
+автомобиль апреле брать вызывает выставка главная городах горы делам делаю зал зимой
+изменений интернете каждая километров концов крыма лучшее любишь мвд моем народов немедленно
+ненавижу объем окно основании оставить ответить отдельных оценка пить показывает понимать правил
+предлагает премии приказ природы
+)");
+    AddWords(russian, LR"(
+процесса путем работали работой развитию районов реки ресурсов решений северной словами собственной
+сохранить сочи спб третьего удачи фестиваль анализ английский берегу бороться будете будучи
+вашего вверх великого весело вниз воздух героев давать декабре западе золотой канал
+китае концерт лицом любого московский музей наличие находился недостаточно округа плане повышение
+подписал подумал применение процессе разница региона режима республике рынке самому середине скорости
+сообщил стоят увеличить устройства учитывая чемпион американский базы буквально бюро вдоль ворота
+выступил героя говорила голоса грузии девять дождь думаете думаешь душе елена иди
+исключением итоги каждому каждую конкурс короля машине нато началось непосредственно обязанности онлайн
+основным отвечает отдел относятся отношению охраны памятник платить понятия правду прибыли причиной
+проводить продолжает процентов проще пунктов рабочий рассказала ремонт речи родился рынка санкции
+смешно социально стены схема узнал учетом фильме центральной цска чисто августе борьба
+бумаги вес водой возраст гол гражданской девушку долг естественно забыл игрок индии
+итогам июне йорке круг любят марте мужик названием направления наука недель нечто
+огромное петра плана платье поверхности повышения пойдет поколения положения появится регистрации ситуацию
+скажи сказано смогла смысла состоялся сотрудников старые суть счастье теория тонн тур
+ужин финал фронта футболу штаб адвокат боевых василий военный встречу делал делом
+доступ друзьями душа забыть игроки игроков иду идёт карьеру лечение находились небо
+николая обеспечить общественных окончания операция основания оставил очередной парни переговоры посмотрите представитель
+прошлой результатов решать само сборную сибири скончался солнца сотни степень топ труд
+турнир убить украинских участием цен чемпионов экономических экс автомобилей американского американской америки
+аэропорт блин богу больницу борис борьбу бразилии вещь внезапно вопросу воспоминания вошли
+впоследствии говорится задач законы играх имела интересы исследование источников июле каждое каждым
+камень картина кафе квартире клубе константин купил лежит лейтенант мин минимум наверняка
+назначения напротив неоднократно номера ольга открытие победил поддержки политические применения принимает причине
+продолжать растений рок свободу связаны следующей случаев слушать соглашение становятся территорию требуется
+трое условий феврале храм целях частей частично черный широко школ боли больнице
+большей вера верю вечно вторую выступления голосов данной данном департамента женой занимается
+запада код команд компаний милый мини музея написано начался никуда объявил открыть
+оттуда пары петр подходит полковник попросил порой построить потерял признать простой режиме
+сделано силами собрание современных соревнования составил сотрудники спросил средняя стиль стоимости существенно
+существуют успеха фильмов шести эффект беларуси беларусь бизнеса близко верно выбрать выиграть
+высокий думает компанию лиге лидер марк материал министерство молодец морской написать ничто
+оборудование отдыха отношениях полное половины получит пользоваться поражение правления приняла проверить рассказать
+расследование романа сильный служба совершил состоялась состояния среднего среды стадии субботу твою
+убийстве успел художник автора большинства вина выходные границе даст дата держать детский
+добро думают жду звук изначально камеры конкурса культура лес метод михаила начинают
+ноябре обучение объекта парке подготовке половина понимает поставил появляется практика представлены преимущественно
+придет прием приехали пришло провел провели программ продать пытались разработки реально связанные
+секс семью скажем слышал смогут списке стиле теми увеличения украинского учитель учителя
+формирования чём ваших вклад вторых высшей германия действовать джеймс доля единственное ежегодно
+забил известных канала киева лечения любил любить матчи мероприятий местные народный насчет
+неплохо новому обеспечение огня оставаться ответственности отличный ощущение писатель поведение подобные пункт
+работала рекорд реформы следующим сообщает социалистического спасти страх уходит флота автомобиля американских
+белые братья век водитель впечатление данного действует добиться дэвид единой единственным жили
+курсе личности мероприятия молодые надежда надежды народных наряду независимости новость норм общее
+объекты огромный опасности операций основная осталась отделение отказаться открытия планеты повезло подумать
+польши помните предприятие противника пункта развитии результатам рсфср рубля руководства сделает секунд
+службе сможете собрать современного средний структуры схемы сцене твое увидела ужасно чай
+читал авторов анатолий блок видишь вовремя высокие годом жертв журналист занимался запах
+звучит ким командир компанией курса леса медленно моменты ног объект определить отвечать
+отдать отличается отрасли отставку передать подготовка поздравляю половине половину попытка рабочего рабочей
+разрешения районах рассказывает ровно сад свобода соответствует срочно столицы стр строительстве судья
+сумму суток телефону уверены украинские улицу установки участке учреждения химии четырех члена
+автобус антон бабушка брак вашу вспомнить встрече входят гибели главные гражданин двоих
+дух зале заранее защиту избавиться именем интересов использованием используется используют карта конституции
+красная кризис лесу литературе лос любое маленькая мер миллиона мозг наверно наличии
+начались основы остальное отдельные отмечает погибших подобных поезд полном получать понравилось попала
+поэт привело прости пространство проходят разу расходы реакция редактор результатом рейтинг россиян
+сергея слухи смотрит смотрю собственно собственности согласен сотрудничества суде техника третьей тура
+тюрьмы университет участка учиться учреждений финала характеристики цветы целей центрального яйца якобы
+армию белого белых билеты большинстве важное взяла газете городу дворе делаешь деревни
+десяти доказать дому доход европейской живой заводе здании зданий зря капитала карт
+красивая лаборатории лев майкл максим мамы медали молодежи мост напоминает национальный необходимость
+обама обмен обществе подруга политике политического полную поняли поражения последним посмотрел постановление
+поступил прийти приходилось проекте простите прошлое пятницу растет решением родной самую связанных
+сидит слегка смогу снег согласился содержит спартак способен сути творчества тел технических
+умерла фирмы штаба эпохи америке болгарии важным введение ввиду видим воде вопроса
+вплоть выбора выиграла вынужден вышло гонки границу группой губернатора делали деревне днр
+известны израиля использовали исторический йорк кампании классе клиентов князь комиссия корабля лето
+мнения многом набор назвали назначен настоящему национальных недалеко обед отчет партий переход
+поднять поезда политику появилось пределах представление прекрасный произведений просит рыбы самостоятельно сериал
+серию собеседник соглашения создал статей сторона судов сумма технического технологий удовольствием ушла
+аль англ бесплатно взрыв включает вкус внутренней встречаются вывод выставки греции девушек
+дерево детали европейских единственная задание замок игрока избежать конкурсе конференция латвии мальчика
+милая минск московском мяч направление научной нос обвинения обеих обл объединения остановить
+острова отметил очки платы победить пожар позицию получение попали практике проблему проведение
+продолжение радость ран рукой связан святой секрет семей силой собственных сотрудник строить
+существования счастлив считал точку фестиваля философии франция характера ходу художника чел чудо
+шла активности андрея болезнь большом версию веществ взрослых внимательно вон вузов вырос
+выходить гостей губернатор дала детства заключается законов занятия знаком играют имущества комнаты
+крупнейших линия мастера медведев мирового моделей мэр мясо называть накануне настоящая нравятся
+обнаружили основу открыто париже подобного подобное подход полная положении помог попробовать путешествие
+рабочие разрешение распространение рассказ редакции родину рука свойства сквозь снижение собака собственного
+составила составляют сроки старше
+)");
+    AddWords(russian, LR"(
+столице структура существование твоих товары точка усилия установлено хорошей элементы больницы боя
+бывают бюджета ведут всякий выполнить генерального груди дайте добавить жену живу живых
+забыла заняться защита имею имеются испытания ищет кабинет кандидат командой красного кубок
+лучшего любовью майор маленькие минобороны началом нашему нефть носит областного обращение одежду
+одежды оказаться операцию оскар ответа отправился офицер офф плей поговорить подробности показатели
+показатель помощник последствия поток представляют прекратить прибыл принципе проектов сайта самим сделаю
+семи сигнал скажите собственные созданию способности старых сумел сыграл татьяна точнее убит
+участки финляндии хлеб хозяин царь цену австралии американские аппарата ближайшие боевой валерий
+вернулась верхней вселенной высоких высокого высшего герои глубоко городских господа границ грудь
+давления детстве долгое дон желания иванов идею используя комментарии крае леди леонид
+ликвидации линию лице менять народу нарушения настроение наталья неизвестно некоторым немецкий ничем
+общения опыта отправить отряд ошибка партию писателя поддержке пола получают попробуй потерять
+появление примеру причинам провела продолжается проекты пространства пытаются республика сверху своём связана
+святого селе случаи создан старой стола судить супер счастья такси твоего удивительно
+участвовать фронт хорошим шоссе экономические анализа английского вблизи ввс внешней возможностей вследствие
+выпуска государственные дону европа закрыть заметно зная иванович изучения индекс ирина какими
+картину классов ком кости красиво лондоне медаль международные мечты миллион миром многочисленные
+мужчину наблюдения немало оао обладает оружием остаются отцом очереди ошибок палаты писателей
+плохой покинуть посмотрим правительством предметы проводит продукт расстояние растения роберт руси системой
+скажет советские состоялось стыдно суммы сценарий театре топлива туристов указ указывает флаг
+футболисты членом акций безусловно вариантов вино влияния возвращается возвращение времен вторым генеральный
+гран десятки деятельностью долю дополнительные дорогая екатерина задержали занял здравоохранения ивана израиль
+илья империи корпуса летнего луи макс масса меняется мило молодого нарушение ногу
+обязан округе отказ парламента парней песен показывают понимаете понимают похож принц приходят
+проводится проиграл регулярно руководителей ряде секунду сестры сидел сложности советская современные специальные
+специальный старая судьбы теме тест улица формулы элементов база вашему видом видят
+возникает временно вызов выполнения говорите годам детских джордж душ дядя единая единиц
+еды заключение заменить звание золота известного исполнения исторических казахстана карту колонии кольцо
+конфликт кредит кризиса личного матчах невероятно осторожно ответы отдал отдельно отмечается перейти
+позволит поиск поисках полгода пределами преступление приложение продолжал происхождения разработка разработке сериала
+следить содержания состоянию сотрудничество специальных способность старого сцены сыном технические транспорт убил
+удовольствие умереть участков учения ученых физики французский футболист хозяйство швеции эксперт аппарат
+армении бригады будьте бюджет важный важных варианты взрыва войти волны врагов врачи
+вспомнил высоко высоте доказательства журнале заключения закону закончил заставить заставляет защищать идей
+изменение имея иной использует ищу капитана карл конструкции конфликта королева культуре курсы
+летию личность личный любую любые механизм младший мол мощность написала новыми носить
+обзор океана орган особое офис падения парка пишут подразделения познакомиться покупать полицию
+помогать понятие предмет принят прогноз птицы размере разобраться рассказали самих сегодняшний следующего
+следующее следы сомнения способом спросить станут статью счета счёт творчество тепло тренера
+третья труды турнире узнала умеет участии учебных частных четверг чувак штата эфире
+юге авиации билет борту бросил вернулись верховной веры властей врача врачей вызвать
+выполнение высоты выступать выступление генри горе договорились животные законодательства занять земель зона
+используются квалификации квартира клиент коллектив кровати крупный лагерь лекции летняя магазина маме
+международная местной мяса народные неправильно обращения обслуживания опасность основного острове осуществляется отель
+париж планирует подготовку подумала покинул политическая полтора появления появляются предложить прибыль привели
+признание принес принцип принятия расходов реальности решению служить собственный советы солдаты специалист
+средство срока старик столе стоял странами странице судьбу телефона тридцать уверена узнали
+улицах холодно шли этапа атаки близких братьев ведущих видите возвращения врага встречается
+выступал двор делай детские доходов желаю женщиной жила западных защите защитить защитник
+звезд зенит знания зрителей зубы известия использовал кожи компьютер лета лучшей марки
+массовой месту наблюдать награду называет небольшие немцы нередко нигде нижней обратился общие
+окружающей организацию открыли отсутствия погода поиски показала показалось показания поколение полного полу
+правом практики природа продолжить публикации радости размера ростов рубль руке русским самолета
+сделай слева следствие собрались создали создана сообщили социального социальные спиной телефонный требуют
+третье увидели урок утверждает фрг царя центров членами чувствовать швейцарии экономике аварии
+администрация арестован безопасность битва бывших веке вернется ветра вещества виноват воздухе выполнять
+высокая делаем деньгами джона длина днк добраться достиг единого женщине заседании заявления
+знаки золотые играли известные кадров казани клетки конечном короче краю лидеров лондон
+магазине максимально марина медицинской минске мисс музее находиться начнется необходимые нормы областной
+обстоятельства обязаны оператор освобождения отпуск пассажиров первыми переговоров победитель поддержка подробнее политический
+полицейские полка поста предложили предметов представления проверки провинции производству просил ракеты реакции
+регионов род рубежом свободного своя создавать сообщества специалисты способны справа ставить ставки
+стоило столом структуре счастью съезда убрать украинская университете упала установка установлены ушли
+финале фон формирование цене чемпионом численность читателей энергия автором агент акт алексея
+английском банки библиотеки боевики встретил встретиться выбирать выяснить говоришь готовить девушкой дед
+ждал ждали живёт задачу зло известен извините имеем исполнение ключи князя контролем
+критики летия мамой мощности мужской называли начинать новостей областях опубликовал отличная офицеров
+оценке оценку перспективы поведения портал пострадали приехала призвал признал пришёл продавать пушкина
+пытаясь ресурсы родилась русское след следующих слышу собираются сопротивление способы стене стоять
+сыграть требований тремя третьем тюрьме угол уехал финансов фунтов цветов экономический языков
+автомобили бросить вашингтон взаимодействия военную вопросом восстановления вход глав голов голосования граждане
+детского забыли занимались ирана источника ищут канады лист личные людях максимум мам
+мартин масло международном местом миллионы мистер многим моста мужем мэра названия наказание
+нашими независимо немецкого обещал отправил падает пиво польше попытался последнюю превышает представлен
+принимал продажу произойдет рассказывал расстоянии ребенком россияне руководителя сбор свободной связей секретаря
+силах следовало слезы словом смотрели собаки созданы спектакль текста томас тренером улиц
+уровнем участник центральный чувств эффективности языком агентство активность белая берег братом важнее
+вели виталий вошел враг генерала годами готовится двигатель доклад еда заканчивается закончится
+заметила зачастую здравствуйте зла знаний интересные исполнении исследователи казань кнр количестве комната
+личной любимый май малого мечта министром молоко муниципальных научного областей обнаружены ограничения
+ожидать озера определения организовать осадков особого особый пакет пар передал письме повод
+позволило полицейский пользователей последнем посол потребуется пребывания предстоит приз приложения природе продаж
+производстве процессов прочих путей пятый разговоры районы рассказывать ребёнка ричард снг собственную
+событие соревнований спит студенты
+)");
+    AddWords(russian, LR"(
+студии сцену сюжет увы удастся физической ходит холодной хороших численности шел акция
+архив аэропорту баллов бежать берега боится бою ввести вел вероятность властью внутреннего
+воспользоваться восстановить восстановление вторник выводу выводы гей громко дальнего делается документ достичь
+думали едет ежедневно екатеринбург журналистов заболевания западного идите инициативе исходя кладбище клубы
+корпус левой малой март материала меньшей местности милиции миссии морских мчс наблюдается
+независимость ногами обнаружил образец олимпиады отдохнуть открытый перехода поехать позволяют полчаса помещения
+помогут потеряли проведении произошла пространстве профессора проходил работники регион реконструкции северного сел
+сержант сильные ска смертью сне снял собак собираюсь собрал сознания соответствующие среде
+средствами станций убивает убили услышать устройств хватило центром цифры школах штат электронной
+эпизод япония актриса американская базу блока боевиков боевые бойцов ведущий военное волос
+встретить всяких выглядеть высоким границей губы дворец деревьев детской дмитрия дне дольше
+дороже достижение евгения железной жене задания заказ зарплаты заседание звонок изображение имущество
+институте исторического камеру канале кандидата кандидатов кольца коп кораблей красные кухне любая
+менеджер местами настоящего настоящие научные научный начнут небольшая новосибирск обычный органами отзывы
+петь поддерживать позволить позиций посмотри пособие потеряла представил приговор причину продаже продолжают
+простых размеры реальность решено риск север сибирь сильным сказки слышать снимать собственность
+соль соревнованиях среду страха судно сферы такому температуры тени технология трудового трудом
+удобно уефа уши фактов фамилия форм хорошую художников целую чувствует эффективность арт
+артур белой берет важные вашим ветеранов вину военная воли вооруженных вслед встать
+вызвал выиграли выпить городом господь государственная гражданского граф двум девочек действительности джо
+добавил доллар дружбы житель заместителя заметили запрет изображения иных казахстан конкретно костюм
+кот красивый крепко круга крылья лагеря летней литвы лицу ложь маленьких местный
+мешает молодая награды нападение настоящим нижнем нижний норвегии обеспечивает обработки обсудить общаться
+общественный общую ого оплаты определение отсутствует охране ошибку пальцы пилот планете поверхность
+полк помнить портрет предполагает предполагается председателем привела примеры принимают присутствие просить проходили
+птиц пытаюсь разговора реке рио санкций севере сей сервис славы совете сопротивления
+составили спину старшего стену трудности тщательно уехать ужас управлении услышал успехи устроить
+французской футбола хан ходил четко чехии чикаго чрезвычайно чтения чувствовал школьников эксперты
+эксплуатацию эстонии южного южный америка бориса великая верит виктория возможных возьми волна
+ворот восточный восьми выставке государством дизайн диск днях доверие донбасса донецке дорого
+доходы европейского европу жив завершить завтрак задачей зарубежных звуки изделий искусств использовании
+коллекции контролировать кремля крупного лига малых медицинских морского московская набрал надеяться назначение
+наказания нападения началу никита огромные одежда основное ответила открыт официальном оценить параллельно
+пер питание побед подарки поездки политик посредством поступила поэта праздника предлагаю предлагают
+представлена президиума приказал принимали проверка произведение происходило прочие птица пункты расширение ремонта
+севера скоростью смотрят соединения специального справиться спросила стратегии строго структур сука территорий
+товар тысячу удара уничтожить уроки устал установлен ухода физических французского хватало ходили
+церемонии чиновников юлия австрии актер апрель введения влияет внутренний военным возникла вступил
+вынуждены говорим дальнейшего данное действиях делала дорогие духе завершения заработать идеально известной
+искренне капитал карьеры кирилл китайской количеством красоты кровать культурного мальчики масла матерью
+минус мощностью мтс начнет неба небольшое немножко нуждается общим окажется окончании опытом
+освобождение отказалась павла падение перечень пива повести поддерживает позиция поиска получив посту
+пошло правой правый пределы прекрасная привел приехать признан принцесса принципы промышленность процессы
+пыталась разговаривать рассматривать рекламы рекомендации ростом самыми секунды слушаю сможем смотрела советник
+сознание сорок сохранения социальная ставит стадион стивен страницы строй судьи сходить терпеть
+технической титул товарищ точек тратить убивать учеников учета ушёл ходят христа черного
+штатов экипажа эмоции африки блядь богом бои больных большее веб владелец влиянием
+восточного выбрали выражение высших георгий главную горького дам денис дерева длинные доброй
+доллара дополнительных единственной завершил зала зарплату заявили золотых изменилось иран исторической каждые
+корабли космос крест кусок личных любых мгу медицинского методов меч миг молодым
+научиться небе недвижимости нижнего ник нхл обсуждать объявила объявили объясняет огромная организацией
+организма оставили отдых отличаются памятника пенсии поддержать подмосковье подтвердил поехали полно положить
+полученных помогли поставили поставки постели похожа похожи правилам предположительно предыдущих приблизительно принадлежат
+прогресс продукция революция ресторан рис рисунок родине родителям русскому саду серебро символ
+смотришь снижения способов судна счастлива считали сыну теле тень тони управлением управлять
+ура участвовал учителей фамилии ценности январь американцы аренду банке банков беда бен
+болит внизу внутренние возвращаться возможным выглядят вып высокую выходят географии гор даты
+девочку деревья днём достигает закончилась заплатить заявила знаков зону интересах кадры камера
+клубов количеству колледж концепции корреспондент кровью маленькой маму массы надолго находилась национальная
+немецких обмена обращаться обсе обсуждение объединение оппозиции остатки открытым отцу папы парламент
+перестал планов площадью побольше поверить повысить позволили полицейских помогают правах правды представляю
+премию придумал проекту происшествия простые прошлый разведки различными распространения расследования самоуправления саша
+сегодняшнего сердцем сзади скучно служил случая создает составляла талант травмы тюрьму уголовное
+умный успехов успехом уходить учебного ущерб факторов финансовых фракции хоккею человеке чемпиона
+черные чистый шансы шум эпоху этаже языках языку альфа буквы бывшей веков
+внутрь возглавил вывести выделить высота главой глядя говори груз грустно губернии дар
+двигателя двигаться демократии дивизии доволен доказательств дурак жертвы заняла интернета исторические италия
+йорка камни карте китайский классы коллектива лавров листья лондона луис луна мелкие
+мировых многочисленных молодежь молока нападающий находит небольших немецкой непонятно несет обожаю обратиться
+общественные организм основными отправили отряда плохое подробно позади полным половиной полосы польша
+помнишь постоянного постоянной потенциал привлечь произошел пропал просят разным разработку рак ранен
+расти растут реальной реже решает руководители ряду сбора семьей сентябрь серьёзно сильная
+сложнее служит советское справочник спрашивает средних ста станция тверской твоим телевизор технический
+углу угля уголовного украинцев умею урожай учился храма человеческого чьи шутка юнайтед
+активных аэропорта бить боятся брака вашем вдвое вконтакте вопреки вред голосование готовит
+дадут данная действуют делами демократической департамент деревню директором доступа древних ждала женской
+жилых журналисты забрать зайти закончился затраты золотая игроком изделия изучение клеток купила
+линий лошадь лучшую мак малыш музыкальный надпись найдены немецкие несомненно нож объяснил
+озеро опубликовано особой памятников пациентов певица писали подать попросила порт потребления правительству
+предложений представителями проблемой происходят пропустил психологии работаю рассказы расширения рейс решении родителями
+ростовской рыба ряды свадьба свободно сдать сессии силе случаю слушай смех сна
+согласны специальной спортсменов старт статистика строя таблица торговых угрозы устроили формат фсб
+функция харьков художественной центры цикла чей числу чужой август ближайшее бывшая важную
+валентина вкусно вошла встал
+)");
+}
+}  // namespace
+// END GENERATED FREQUENCY WORDS

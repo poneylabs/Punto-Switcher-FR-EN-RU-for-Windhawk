@@ -1,0 +1,173 @@
+// Проверка обработки физических клавиш через реальные раскладки Win32.
+// Запускается без Windhawk, не устанавливает хуки и не отправляет ввод.
+#define WH_MOD
+#define WH_EDITING
+#include <windows.h>
+
+namespace windhawk_tool_mod {
+HMODULE GetCurrentModuleHandle() { return nullptr; }
+}
+
+#include "../fr-ru-switcher.wh.cpp"
+#include <iostream>
+
+Word FromKeys(std::wstring_view text, HKL hkl, bool caps = false) {
+    Word candidate;
+    for (wchar_t ch : text) {
+        SHORT key = VkKeyScanExW(ch, hkl);
+        if (key == -1) {
+            candidate.incomplete = true;
+            break;
+        }
+        const UINT vk = LOBYTE(key);
+        const UINT scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, hkl);
+        const bool shifted = (HIBYTE(key) & 1) != 0;
+        const wchar_t typed = KeyChar(scan, vk, hkl, shifted, caps);
+        if (!typed || (!caps && typed != ch)) {
+            candidate.incomplete = true;
+            break;
+        }
+        AppendKey(candidate, scan, typed, OtherLayout(IdentifyLayout(hkl)), shifted, caps);
+    }
+    return candidate;
+}
+
+std::wstring ReplayReplacement(const std::vector<INPUT>& input, std::wstring text,
+                               HKL layout, bool caps) {
+    bool shifted = false;
+    for (const INPUT& event : input) {
+        const KEYBDINPUT& key = event.ki;
+        if (event.type != INPUT_KEYBOARD || key.dwExtraInfo != kOwnInput ||
+            (key.dwFlags & KEYEVENTF_UNICODE)) {
+            return L"<invalid input event>";
+        }
+        if (key.wVk == VK_LSHIFT) {
+            shifted = (key.dwFlags & KEYEVENTF_KEYUP) == 0;
+        } else if (!(key.dwFlags & KEYEVENTF_KEYUP)) {
+            if (key.dwFlags & KEYEVENTF_SCANCODE) {
+                const UINT scan = key.wScan | ((key.dwFlags & KEYEVENTF_EXTENDEDKEY) ? 0xE000 : 0);
+                const UINT vk = MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK_EX, layout);
+                text += KeyChar(key.wScan, vk, layout, shifted, caps);
+            } else if (key.wVk == VK_BACK && !text.empty() && !shifted) {
+                text.pop_back();
+            } else if (key.wVk == VK_SPACE && !shifted) {
+                text += L' ';
+            } else {
+                return L"<unexpected key>";
+            }
+        }
+    }
+    return shifted ? L"<Shift still held>" : text;
+}
+
+int main() {
+    frenchHkl = LoadKeyboardLayoutW(L"0000040C", 0);
+    russianHkl = LoadKeyboardLayoutW(L"00000419", 0);
+    if (!frenchHkl || !russianHkl) {
+        std::cerr << "FAIL: missing keyboard layout\n";
+        return 1;
+    }
+    latinWords = ReadWords(kFrenchWords);
+    russianWords = ReadWords(kRussianWords);
+
+    int failures = 0;
+    auto check = [&](bool ok, const char* label) {
+        if (!ok) {
+            std::cerr << "FAIL: " << label << '\n';
+            ++failures;
+        }
+    };
+    auto correction = [&](HKL hkl, std::wstring_view input, std::wstring_view expected,
+                          const char* label, bool caps = false) {
+        const Word candidate = FromKeys(input, hkl, caps);
+        if (candidate.converted != expected) {
+            for (wchar_t ch : candidate.converted) {
+                std::cerr << std::hex << static_cast<unsigned>(ch) << ' ';
+            }
+            std::cerr << " (incomplete=" << candidate.incomplete << ")\n";
+        }
+        check(candidate.converted == expected && IsKnownCorrection(candidate, IdentifyLayout(hkl)), label);
+        const HKL destination = OtherLayout(IdentifyLayout(hkl));
+        const auto batch = ReplacementKeys(candidate, destination, caps, true);
+        check(ReplayReplacement(batch, std::wstring(input), destination, caps) ==
+                  std::wstring(expected) + L' ', label);
+    };
+
+    correction(frenchHkl, L"ghbdtn", L"привет", "FR->RU greeting");
+    correction(frenchHkl, L"cgfcb;j", L"спасибо", "FR->RU punctuation key");
+    correction(russianHkl, L"ищтощгк", L"bonjour", "RU->FR greeting");
+    correction(russianHkl, L"жуксш", L"merci", "RU->FR m key");
+    correction(russianHkl, L"Ищтощгк", L"Bonjour", "initial capital");
+    correction(frenchHkl, L"GHBDTN", L"ПРИВЕТ", "Shift capitals");
+    correction(frenchHkl, L"cgfcb;j", L"СПАСИБО", "Caps Lock with punctuation", true);
+    correction(russianHkl, L"жуксш", L"MERCI", "Caps Lock RU->FR", true);
+    check(!IsKnownCorrection(FromKeys(L"bonjour", frenchHkl), Layout::Azerty), "ordinary French");
+    check(!IsKnownCorrection(FromKeys(L"привет", russianHkl), Layout::Russian), "ordinary Russian");
+    check(!IsKnownCorrection(FromKeys(L"zzqqzz", frenchHkl), Layout::Azerty), "unknown word");
+    check(IdentifyLayout(reinterpret_cast<HKL>(0x040C0409)) == Layout::Azerty, "ENG AZERTY");
+    check(IdentifyLayout(reinterpret_cast<HKL>(0x04090409)) == Layout::Other, "ENG QWERTY");
+    const Word unknown = FromKeys(L"qwert", frenchHkl);
+    check(unknown.converted == L"фяуке" && !IsKnownCorrection(unknown, Layout::Azerty),
+          "manual conversion outside dictionaries");
+    Word manual = unknown;
+    manual.spaces = 2;
+    check(ReplayReplacement(ReplacementKeys(manual, russianHkl, false, false),
+                            L"qwert  ", russianHkl, false) == L"фяуке  ",
+          "manual replacement preserves spaces");
+    check(ReplayReplacement(ReplacementKeys(manual, russianHkl, true, false),
+                            L"qwert  ", russianHkl, true) == L"фяуке  ",
+          "manual lower case while Caps Lock is on");
+    const Word unmappable{L"qwert", L"фяуке🙂"};
+    check(ReplacementKeys(unmappable, russianHkl, false, true).empty(),
+          "abort before deleting input if a target key is unavailable");
+    excludedApps = ReadWords(L"Notepad.exe");
+    check(ExcludedName(L"enpass.exe") && ExcludedName(L"notepad.exe") &&
+          !ExcludedName(L"wordpad.exe"), "application exclusions");
+
+    const Word project = FromKeys(L"ghjtrn", frenchHkl);
+    const Word residenceKeys = FromKeys(L"résidence", frenchHkl);
+    const Word residence = FromKeys(residenceKeys.converted, russianHkl);
+    check(!IsKnownCorrection(project, Layout::Azerty) &&
+              !IsKnownCorrection(residence, Layout::Russian), "custom words before adding settings");
+    const size_t frenchCount = latinWords.size();
+    const size_t russianCount = russianWords.size();
+    AddWords(latinWords, L"\tRésidence, BANANE; résidence\r\nbonjour", kCustomWordSeparators);
+    AddWords(russianWords, L";; ПРОЕКТ, расписание\r\nпроект привет ", kCustomWordSeparators);
+    check(latinWords.size() == frenchCount + 2 && russianWords.size() == russianCount + 2,
+          "custom settings preserve built-in words and merge case-insensitive duplicates");
+    check(project.converted == L"проект" && IsKnownCorrection(project, Layout::Azerty) &&
+              residence.converted == L"résidence" && IsKnownCorrection(residence, Layout::Russian),
+          "custom settings enable corrections in both directions");
+    check(!IsKnownCorrection(FromKeys(L"projet", frenchHkl), Layout::Azerty) &&
+              !IsKnownCorrection(FromKeys(L"проект", russianHkl), Layout::Russian),
+          "words in the correct language stay intact");
+    AddWords(latinWords, L"ghjtrn", kCustomWordSeparators);
+    check(!IsKnownCorrection(project, Layout::Azerty), "ambiguous word stays in its current language");
+
+    latinWords = ReadWords(kFrenchWords);
+    russianWords = ReadWords(kRussianWords);
+    AddFrequencyWords(latinWords, russianWords);
+    check(latinWords.size() >= 9297 && russianWords.size() >= 5000,
+          "embedded frequency lists are loaded");
+    correction(russianHkl, L"руддщ", L"hello", "RU->AZERTY English word");
+    correction(russianHkl, L"ищтощгк", L"bonjour", "RU->AZERTY French word");
+    correction(russianHkl, L"жуксш", L"merci", "RU->AZERTY preserved French m key");
+    correction(frenchHkl, L"ghjtrn", L"проект", "AZERTY->RU frequency word");
+    correction(frenchHkl, L"ghbdtn", L"привет", "AZERTY->RU preserved greeting");
+    correction(frenchHkl, L"cgfcb;j", L"спасибо", "AZERTY->RU preserved punctuation key");
+    const Word english = FromKeys(L"hello", frenchHkl);
+    check(latinWords.contains(english.typed) && !IsKnownCorrection(english, Layout::Azerty),
+          "correct English is protected on AZERTY");
+    AddWords(russianWords, english.converted);
+    check(!IsKnownCorrection(english, Layout::Azerty), "English protected even if Russian also matches");
+    check(!IsKnownCorrection(FromKeys(L"zzqqzz", frenchHkl), Layout::Azerty),
+          "expanded lists still skip unknown text");
+    check(OtherLayout(Layout::Russian) == frenchHkl, "default AZERTY profile is FR");
+    lastAzertyHkl = reinterpret_cast<HKL>(0x040C0409);
+    check(OtherLayout(Layout::Russian) == lastAzertyHkl, "remember the ENG AZERTY profile");
+
+    if (failures == 0) {
+        std::cout << "PASS: Windhawk core, Windows HKLs, case, dictionaries, exclusions\n";
+    }
+    return failures == 0 ? 0 : 1;
+}
