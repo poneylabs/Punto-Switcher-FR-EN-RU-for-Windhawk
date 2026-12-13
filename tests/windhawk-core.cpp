@@ -183,6 +183,35 @@ int main() {
                                    "// ==/WindhawkMod==\n", L"0.1.10"),
           "downloaded source must have the expected mod ID and version");
 
+    constexpr ULONGLONG pauseStart = 100 * kTicksPerMinute;
+    for (unsigned minutes : UpdateTray::kPauseMinutes) {
+        const auto end = pauseStart + minutes * kTicksPerMinute;
+        check(SwitcherStateAt(end, end - 1) == SwitcherState::Paused &&
+                  SwitcherStateAt(end, end) == SwitcherState::Enabled,
+              "pause automatically expires at its selected deadline");
+    }
+    check(SwitcherStateAt(kSwitcherDisabled, pauseStart) == SwitcherState::Disabled &&
+              SwitcherStateAt(0, pauseStart) == SwitcherState::Enabled,
+          "disable persists until explicitly enabled");
+    word.typed = L"ghbdtn";
+    correctOnCapsRelease = true;
+    SetSwitcherDeadline(kSwitcherDisabled);
+    KBDLLHOOKSTRUCT key{};
+    key.vkCode = VK_CAPITAL;
+    check(!ProcessKey(key, false) && word.typed.empty() && !correctOnCapsRelease,
+          "disabled switcher passes Caps Lock through and drops pending corrections");
+    SetSwitcherDeadline(SystemTimeTicks() + kTicksPerMinute);
+    key.vkCode = VK_SPACE;
+    check(!ProcessKey(key, true), "paused switcher passes Space through");
+    SetSwitcherDeadline(0);
+    for (const int size : {16, 32}) {
+        HICON icon = CreateSwitcherIcon(size);
+        check(icon != nullptr, "embedded tray icon loads through Windows");
+        if (icon) {
+            DestroyIcon(icon);
+        }
+    }
+
     if (failures == 0) {
         std::cout << "PASS: Windhawk core, Windows HKLs, case, dictionaries, exclusions\n";
     }

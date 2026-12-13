@@ -40,6 +40,8 @@ Starting with **0.1.8**, open **FR-RU Switcher → Settings** in the Windhawk 2.
 
 In **0.1.7** and later, you can also right-click **FR-RU Switcher** in the Windows notification area next to the clock and choose **Check for updates**. Look under the hidden-icons arrow **˄** if the icon is missing from the taskbar.
 
+Starting with **0.1.9**, right-click the blue **AЯ** icon and choose **Pause → 5 min, 10 min, or 15 min** for a temporary pause. Choose **Disable** to stop corrections until you select **Enable**. While correction is off, Caps Lock and typing behave normally. Update checks remain available. The [Windows icon file](assets/fr-ru-switcher.ico) uses the same artwork as the icon built into the mod.
+
 Use the steps below for the first update from 0.1.5 or earlier, or whenever you want to update manually.
 
 Edit the existing **FR-RU Switcher** entry in place. Windhawk stores your dictionary lists in the mod's **Settings** tab, separately from the source code. Keeping the same mod ID, `fr-ru-switcher`, keeps the existing settings. Leave the installed entry in place throughout the update.
