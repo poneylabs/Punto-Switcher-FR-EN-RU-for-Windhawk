@@ -47,7 +47,7 @@ Windows или выберите **Check for updates** в меню значка.
   $name: Автозамена по пробелу
 - checkUpdates: true
   $name: Проверять обновления автоматически
-  $description: Проверять новые релизы FR-RU Switcher на GitHub раз в день.
+  $description: Проверять релизы на GitHub раз в день. Для ручной проверки выберите Check for updates в меню значка FR-RU Switcher рядом с часами Windows.
 - customFrenchWords: ""
   $name: Свои французские и английские слова
   $description: Введите слова через пробел или запятую (например, résidence workflow).
