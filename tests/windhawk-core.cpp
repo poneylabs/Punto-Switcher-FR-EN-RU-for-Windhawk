@@ -11,6 +11,38 @@ HMODULE GetCurrentModuleHandle() { return nullptr; }
 #include "../fr-ru-switcher.wh.cpp"
 #include <iostream>
 
+struct LayoutWindow {
+    HANDLE ready;
+    HWND window = nullptr;
+};
+
+DWORD WINAPI RunDelayedLayoutWindow(void* parameter) {
+    auto& fixture = *static_cast<LayoutWindow*>(parameter);
+    WNDCLASSW cls{};
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpszClassName = L"FR-RU Switcher Test Layout Window";
+    cls.lpfnWndProc = [](HWND window, UINT message, WPARAM wParam, LPARAM lParam) -> LRESULT {
+        if (message == WM_INPUTLANGCHANGEREQUEST) {
+            Sleep(50);
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    };
+    if (RegisterClassW(&cls)) {
+        fixture.window = CreateWindowExW(0, cls.lpszClassName, L"", 0, 0, 0, 0, 0,
+                                         HWND_MESSAGE, nullptr, cls.hInstance, nullptr);
+    }
+    SetEvent(fixture.ready);
+    MSG message{};
+    while (fixture.window && GetMessageW(&message, nullptr, 0, 0) > 0) {
+        DispatchMessageW(&message);
+    }
+    if (fixture.window) {
+        DestroyWindow(fixture.window);
+    }
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+    return 0;
+}
+
 Word FromKeys(std::wstring_view text, HKL hkl, bool caps = false) {
     Word candidate;
     for (wchar_t ch : text) {
@@ -105,6 +137,25 @@ int main() {
             ++failures;
         }
     };
+    const KernelHandle layoutReady(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    LayoutWindow layoutWindow{layoutReady.get()};
+    DWORD layoutThreadId = 0;
+    const KernelHandle layoutThread(layoutReady ? CreateThread(nullptr, 0, RunDelayedLayoutWindow,
+                                                                &layoutWindow, 0, &layoutThreadId) : nullptr);
+    if (!layoutThread || WaitForSingleObject(layoutReady.get(), 5000) != WAIT_OBJECT_0) {
+        std::cerr << "FAIL: couldn't start the delayed layout window\n";
+        return 1;
+    }
+    check(layoutWindow.window != nullptr, "delayed layout window created");
+    if (layoutWindow.window) {
+        const HKL before = GetKeyboardLayout(layoutThreadId);
+        const HKL desired = before == russianHkl ? frenchHkl : russianHkl;
+        check(SendLayoutChangeRequest(layoutWindow.window, desired) && GetKeyboardLayout(layoutThreadId) == desired,
+              "layout switches when the window takes 50 ms to handle the request");
+        PostThreadMessageW(layoutThreadId, WM_QUIT, 0, 0);
+    }
+    WaitForSingleObject(layoutThread.get(), INFINITE);
+
     auto correction = [&](HKL hkl, std::wstring_view input, std::wstring_view expected,
                           const char* label, bool caps = false) {
         const Word candidate = FromKeys(input, hkl, caps);

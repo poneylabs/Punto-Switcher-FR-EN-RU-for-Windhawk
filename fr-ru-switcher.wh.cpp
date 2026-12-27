@@ -2,7 +2,7 @@
 // @id              fr-ru-switcher
 // @name            FR-RU Switcher
 // @description     Исправляет ввод между AZERTY (французский и английский) и ЙЦУКЕН
-// @version         0.1.16
+// @version         0.1.17
 // @include         windhawk-mod.exe
 // @include         windhawk-ui.exe
 // @architecture    x86-64
@@ -145,6 +145,7 @@ constexpr size_t kMaxWord = 64;
 constexpr size_t kMaxSpaces = 16;
 constexpr ULONG_PTR kOwnInput = 0x46525553;
 constexpr DWORD kDoublePressMs = 300;
+constexpr UINT kLayoutChangeTimeoutMs = 100;
 constexpr ULONGLONG kTicksPerMinute = 60ULL * 10000000;
 constexpr ULONGLONG kSwitcherDisabled = ~ULONGLONG{0};
 constexpr wchar_t kSwitcherDeadlineKey[] = L"switcherSuspendedUntil";
@@ -414,19 +415,20 @@ void AppendKey(Word& candidate, UINT scan, wchar_t typed, HKL other, bool shifte
     candidate.converted.push_back(converted ? converted : typed);
 }
 
+bool SendLayoutChangeRequest(HWND window, HKL desired) {
+    return SendMessageTimeoutW(window, WM_INPUTLANGCHANGEREQUEST, 0,
+                               reinterpret_cast<LPARAM>(desired), SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                               kLayoutChangeTimeoutMs, nullptr) != 0;
+}
+
 bool RequestLayout(const Target& original, HKL desired) {
     // Дождаться обработки запроса перед отправкой замены, пока следующая
     // физическая клавиша ещё не прошла через тот же hook.
-    DWORD_PTR ignored = 0;
-    SendMessageTimeoutW(original.focus, WM_INPUTLANGCHANGEREQUEST, 0,
-                        reinterpret_cast<LPARAM>(desired), SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                        25, &ignored);
+    SendLayoutChangeRequest(original.focus, desired);
     Target current = CurrentTarget();
     if (current.focus == original.focus && current.hkl != desired &&
         original.foreground != original.focus) {
-        SendMessageTimeoutW(original.foreground, WM_INPUTLANGCHANGEREQUEST, 0,
-                            reinterpret_cast<LPARAM>(desired), SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                            25, &ignored);
+        SendLayoutChangeRequest(original.foreground, desired);
         current = CurrentTarget();
     }
     return current.focus == original.focus && current.foreground == original.foreground &&
